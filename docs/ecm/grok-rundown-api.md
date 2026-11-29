@@ -50,7 +50,7 @@ Rules:
 - "What happened" cards close on their own once you haven't repeated them for 2 days.
 - If you change `section`, the card moves. If Josh moved, re-dated or relabelled a card by hand, it stays where he put it until you change that same field. If Josh edited the card's notes (for example the text draft wording), his edit is kept.
 - `job_id`, `lead_id` and `customer_id` that don't exist in the CRM are dropped with a warning; the item still saves.
-- `text_draft` is a suggested customer text. **Nothing is sent yet.** In a later update, Josh completing the card will send it through Quo, only if the customer has text consent. Write it the way Josh talks: short, plain, no sales fluff.
+- `text_draft` is a suggested customer text. **Nothing is sent yet.** In a later update, Josh completing the card will send it through Quo, only if the customer has text consent. Text cards completed before that update are only marked done; they are never sent later. Write it the way Josh talks: short, plain, no sales fluff.
 - Posting the same rundown twice is safe.
 
 Reply (200):
@@ -74,18 +74,28 @@ Errors: 401 (bad or missing key), 400 `{ "error": "Invalid rundown", "details": 
 
 ## GET /api/rundown/state?since=ISO
 
-Same key. Returns this bot's open items and the ones finished since `since` (default the last 14 days):
+**Call this before every rundown.** Use `since` = the time of your last post (or leave it off for the last 14 days). Same key. Returns this bot's open items and the ones finished since `since`:
 
 ```json
 {
   "ok": true,
   "since": "2026-11-12T00:00:00.000Z",
   "open": [{ "key": "job:...", "section": "next", "title": "...", "status": "open", "done_at": null, "done_by": null, "done_source": null, "last_run_date": "2026-11-26", "on_planner": true, "sent_at": null }],
-  "finished": [{ "key": "lead:...", "status": "done", "done_at": "2026-11-27T14:02:00Z", "done_by": "josh", "done_source": "planner" }]
+  "finished": [{ "key": "lead:...", "status": "done", "done_at": "2026-11-27T14:02:00Z", "done_by": "josh", "done_source": "planner", "crm_logged": true }]
 }
 ```
 
-`status`: `open`, `done` (Josh completed it, or you closed it, or it auto-closed) or `dropped` (Josh deleted the card). `done_source`: `planner`, `grok` or `auto`.
+`status`: `open`, `done` (Josh completed it, or you closed it, or it auto-closed) or `dropped` (Josh deleted the card). `done_source`: `planner`, `grok` or `auto`. `done_by`: `josh`, `someone_else` (completed by a Planner account that isn't Josh's; nothing was written to the CRM), or `bot:<name>` / `auto`.
+
+`crm_logged`: `true` once Josh's completion was written into the CRM (null until that feature's database step is done):
+
+- linked to a job: a job note "Done in Planner: <title>" with the New York time (Notebook and OneNote);
+- linked to a lead: a /log entry for the lead, and the lead's next step cleared if it was this card;
+- anything else: one /log entry (Texts, Jobs or Plans). Money items go to /log only, never a job note or a Teams channel.
+
+The CRM reads Planner every 5 minutes, so a card Josh completes shows here as done within about 5 minutes. Completing a card never changes a job's status or money and never texts a customer.
+
+**Leave finished items out of the next rundown.** Anything in `finished` is done: don't send its key again. (If you do, nothing changes and it comes back in `already_done`.) If you know an open item is finished, put its key in `closed_keys`.
 
 ## Example
 
@@ -151,9 +161,10 @@ Paste this into the bot's instructions (put the key in its secret store, not in 
 ```
 After you write the ECM DAILY RUNDOWN, also send it to the CRM as JSON.
 
-1. First GET https://ecm-crm.vercel.app/api/rundown/state with header
+1. First GET https://ecm-crm.vercel.app/api/rundown/state?since=<ISO time of your last post> with header
    Authorization: Bearer <your CRM bot key>. Anything in "finished" is done: don't
-   list it again. Anything in "open" is still on Josh's board.
+   list it again (Josh completed it, or it was closed). Anything in "open" is still on
+   Josh's board.
 2. Then POST https://ecm-crm.vercel.app/api/rundown with the same header and
    Content-Type: application/json. Body: {"date": "<New York date, YYYY-MM-DD>",
    "period": {"from": ISO, "to": ISO}, "summary": "<the rundown text>", "items": [...],

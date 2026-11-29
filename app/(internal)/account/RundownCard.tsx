@@ -12,13 +12,16 @@ export type RundownOverview = {
   lastPullAt: string | null;
   lastError: string | null;
   latestRun: { bot: string; run_date: string; received_at: string; item_count: number } | null;
+  /** Open items per Planner column (bucket id), so text drafts count under Texts to approve. */
   openBySection: Record<string, number>;
   waitingToPush: number;
   pushErrors: number;
 };
 
+// Board order, left to right (same as RUNDOWN_BUCKETS in lib/rundown-rules.ts).
 const SECTION_NAMES: Record<string, string> = {
   waiting: "Waiting on me",
+  texts: "Texts to approve",
   money: "Money / admin",
   next: "Next actions",
   conflict: "Conflicts",

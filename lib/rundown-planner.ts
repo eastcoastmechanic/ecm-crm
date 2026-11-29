@@ -14,6 +14,7 @@ import { GRAPH_BASE, graphConfigured, graphFetch, graphFetchWithRetry } from "@/
 import { supabase } from "@/lib/supabase";
 import { etDateAtHour } from "@/lib/tz";
 import { ITEM_COLUMNS } from "@/lib/rundown";
+import { logRundownCompletions, type DoneLogSummary } from "@/lib/rundown-done-log";
 import {
   RUNDOWN_BUCKETS,
   cardChanges,
@@ -404,17 +405,25 @@ async function pushOne(
 export type PushSummary = {
   configured: boolean;
   pulled: { done: number; dropped: number } | null;
+  /** Completed cards written into the CRM this run (job notes, /log). */
+  crm: DoneLogSummary | null;
   pushed: number;
   failed: number;
   remaining: boolean;
 };
 
 /**
- * Reads completions back from Planner, then writes any item that needs it.
- * Never throws. Safe to run twice at once (card creation is claimed per item).
+ * Reads completions back from Planner, writes them into the CRM (once per item), then
+ * writes any card that needs it. Never throws. Safe to run twice at once: the pull only
+ * changes items still open, the CRM write is keyed by item id, and card creation is
+ * claimed per item.
+ *
+ * retryFailed: false skips cards whose last Planner write failed (the 5-minute runs);
+ * the hourly run and the /account button retry them.
  */
-export async function syncRundownPlanner(): Promise<PushSummary> {
-  const summary: PushSummary = { configured: false, pulled: null, pushed: 0, failed: 0, remaining: false };
+export async function syncRundownPlanner(opts: { retryFailed?: boolean } = {}): Promise<PushSummary> {
+  const retryFailed = opts.retryFailed ?? true;
+  const summary: PushSummary = { configured: false, pulled: null, crm: null, pushed: 0, failed: 0, remaining: false };
   try {
     const config = await loadPlannerConfig();
     if (!ready(config) || !graphConfigured()) return summary;
@@ -470,11 +479,17 @@ export async function syncRundownPlanner(): Promise<PushSummary> {
       await saveConfig({ last_pull_at: new Date().toISOString() });
     }
 
-    // 2. Push.
-    const { data: rows, error } = await supabase
+    // 2. Completed cards into the CRM (job note or /log). Also catches items marked done
+    // by an earlier pull whose CRM write failed.
+    summary.crm = await logRundownCompletions(config.owner_user_id);
+
+    // 3. Push.
+    let pushQuery = supabase
       .from("rundown_items")
       .select(`id, ${ITEM_COLUMNS}, planner_task_id, planner_pushed, push_attempts, updated_at`)
-      .eq("needs_push", true)
+      .eq("needs_push", true);
+    if (!retryFailed) pushQuery = pushQuery.eq("push_attempts", 0);
+    const { data: rows, error } = await pushQuery
       .order("push_attempts")
       .order("updated_at")
       .limit(PUSH_BATCH + 1);
@@ -508,7 +523,7 @@ export async function syncRundownPlanner(): Promise<PushSummary> {
     return summary;
   } catch (err) {
     console.error("[rundown-planner] sync failed:", err);
-    await saveConfig({ last_error: "Planner sync failed; the hourly retry will try again." }).catch(() => null);
+    await saveConfig({ last_error: "Planner sync failed; the next sync (every 5 minutes) will try again." }).catch(() => null);
     return summary;
   }
 }

@@ -42,7 +42,7 @@
     },
     {
       "path": "/api/cron/rundown-sync",
-      "schedule": "40 * * * *"
+      "schedule": "*/5 * * * *"
     }
   ]
 }
