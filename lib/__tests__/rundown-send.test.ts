@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  MAYBE_SENT_PREFIX,
   SEND_CLAIM_STALE_MS,
   SEND_MAX_ATTEMPTS,
   UNKNOWN_SEND_REASON,
@@ -168,12 +169,14 @@ describe("once only: claimState and preSendStep", () => {
   it("a claim left by a run that died: given up, never resent", () => {
     const stale = card({ send_claimed_at: new Date(NOW.getTime() - SEND_CLAIM_STALE_MS - 1).toISOString() });
     expect(claimState(stale, NOW)).toBe("stale");
-    expect(preSendStep(stale, OWNER, ENABLED, NOW)).toEqual({ kind: "given_up", reason: UNKNOWN_SEND_REASON });
+    expect(preSendStep(stale, OWNER, ENABLED, NOW)).toEqual({ kind: "given_up", reason: UNKNOWN_SEND_REASON, maybeSent: true });
   });
   it("tries used up: given up with the stored reason", () => {
     const used = card({ send_attempts: SEND_MAX_ATTEMPTS, send_error: "no phone number on the customer" });
     expect(claimState(used, NOW)).toBe("exhausted");
-    expect(preSendStep(used, OWNER, ENABLED, NOW)).toEqual({ kind: "given_up", reason: "no phone number on the customer" });
+    expect(preSendStep(used, OWNER, ENABLED, NOW)).toEqual({ kind: "given_up", reason: "no phone number on the customer", maybeSent: false });
+    const maybe = card({ send_attempts: SEND_MAX_ATTEMPTS, send_error: `${MAYBE_SENT_PREFIX}Quo didn't answer within 10 seconds` });
+    expect(preSendStep(maybe, OWNER, ENABLED, NOW)).toEqual({ kind: "given_up", reason: "Quo didn't answer within 10 seconds", maybeSent: true });
   });
   it("not a sendable card: off (sending off, before enable, not Josh)", () => {
     expect(preSendStep(card(), OWNER, null, NOW)).toEqual({ kind: "off" });

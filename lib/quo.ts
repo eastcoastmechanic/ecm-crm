@@ -30,6 +30,8 @@ export type QuoSendResult = {
   error?: string;
   /** Quo answered with a status that means it did not take the message and a later try may work (429, 503). */
   retryable?: boolean;
+  /** Timed out, lost the connection or a Quo 5xx (not 503): the customer may already have it. Never retried. */
+  maybeSent?: boolean;
 };
 
 const E164 = /^\+[1-9]\d{1,14}$/;
@@ -123,7 +125,12 @@ export async function sendQuoText(to: string | null | undefined, content: string
   try {
     const res = await timedFetch(url, init);
     if (!res.ok) {
-      return { ok: false, error: await quoError(res), retryable: res.status === 429 || res.status === 503 };
+      return {
+        ok: false,
+        error: await quoError(res),
+        retryable: res.status === 429 || res.status === 503,
+        maybeSent: res.status >= 500 && res.status !== 503,
+      };
     }
     const json = (await res.json().catch(() => ({}))) as { data?: { id?: string } };
     return { ok: true, id: json.data?.id };
@@ -131,9 +138,10 @@ export async function sendQuoText(to: string | null | undefined, content: string
     const timedOut = err instanceof Error && err.name === "TimeoutError";
     return {
       ok: false,
+      maybeSent: true,
       error: timedOut
-        ? "Quo didn't answer within 10 seconds; it may or may not have sent. Check Quo before texting again."
-        : "Lost the connection to Quo; it may or may not have sent. Check Quo before texting again.",
+        ? "Quo didn't answer within 10 seconds"
+        : "lost the connection to Quo",
     };
   }
 }

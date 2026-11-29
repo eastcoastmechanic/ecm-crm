@@ -3,8 +3,10 @@ import { graphFetch } from "@/lib/graph-auth";
 import { canText } from "@/lib/sms-consent";
 import { toE164 } from "@/lib/phone";
 import { quoApiKey, sendQuoText } from "@/lib/quo";
-import { notifyOwnerOfSystemProblem } from "@/lib/notify-owner";
+import { notifyOwnerOfMoney, notifyOwnerOfSystemProblem } from "@/lib/notify-owner";
+import { isMoneyItem } from "@/lib/rundown-done";
 import {
+  MAYBE_SENT_PREFIX,
   SEND_MAX_ATTEMPTS,
   afterFailure,
   preSendStep,
@@ -102,19 +104,37 @@ async function recordOnThread(customerId: string, phone: string, body: string) {
   }
 }
 
-async function alertNotSent(row: SendRow, reason: string, customerId: string | null) {
-  await notifyOwnerOfSystemProblem({
-    title: "Daily Rundown text not sent",
-    body: `Card: ${row.title.trim()}\nWhy: ${reason}.\nNothing went to the customer. Text from Quo yourself if it still needs to go.`,
+/**
+ * Owner alert for a card that won't be sent. `maybeSent`: Quo timed out or a run died
+ * mid-send, so the customer may already have it; Josh checks Quo before texting again.
+ * Money cards go to the private Money channel (no text), never Teams General, because
+ * the card title can carry amounts and General may have techs in it.
+ */
+async function alertNotSent(row: SendRow, reason: string, customerId: string | null, maybeSent = false) {
+  const alert = {
+    title: maybeSent ? "Daily Rundown text may not have sent" : "Daily Rundown text not sent",
+    body: [
+      `Card: ${row.title.trim()}`,
+      `Why: ${reason}.`,
+      maybeSent
+        ? "It may or may not have reached the customer. Check the thread in Quo before texting again."
+        : "Nothing went to the customer. Text from Quo yourself if it still needs to go.",
+    ].join("\n"),
     path: customerId ? `/customers/${customerId}` : "/log",
-  });
+  };
+  if (isMoneyItem(row)) await notifyOwnerOfMoney({ ...alert, text: false });
+  else await notifyOwnerOfSystemProblem(alert);
 }
 
 /** Gives the item up for good: the reason is kept and no later run tries again. */
-async function giveUp(row: SendRow, reason: string) {
+async function giveUp(row: SendRow, reason: string, maybeSent = false) {
   const { error } = await supabase
     .from("rundown_items")
-    .update({ send_claimed_at: null, send_error: reason.slice(0, 500), send_attempts: SEND_MAX_ATTEMPTS })
+    .update({
+      send_claimed_at: null,
+      send_error: `${maybeSent ? MAYBE_SENT_PREFIX : ""}${reason}`.slice(0, 500),
+      send_attempts: SEND_MAX_ATTEMPTS,
+    })
     .eq("id", row.id)
     .is("sent_at", null);
   if (error) console.error("[rundown-send] couldn't record the refusal:", error.code ?? "error");
@@ -145,10 +165,10 @@ export async function sendApprovedText(
   if (step.kind === "given_up") {
     // A run died mid-send: tell Josh once, then it is final.
     if (row.send_claimed_at) {
-      await giveUp(row, step.reason);
-      await alertNotSent(row, step.reason, customerId);
+      await giveUp(row, step.reason, Boolean(step.maybeSent));
+      await alertNotSent(row, step.reason, customerId, Boolean(step.maybeSent));
     }
-    return { kind: "not_sent", reason: step.reason };
+    return { kind: "not_sent", reason: step.reason, maybeSent: step.maybeSent };
   }
 
   // Claim.
@@ -229,7 +249,7 @@ export async function sendApprovedText(
     await release(row, why);
     return { kind: "wait" };
   }
-  await giveUp(row, why);
-  await alertNotSent(row, why, customerId);
-  return { kind: "not_sent", reason: why };
+  await giveUp(row, why, Boolean(result.maybeSent));
+  await alertNotSent(row, why, customerId, Boolean(result.maybeSent));
+  return { kind: "not_sent", reason: why, maybeSent: result.maybeSent };
 }

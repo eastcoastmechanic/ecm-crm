@@ -45,7 +45,11 @@ vi.mock("@/lib/quo", () => ({
   sendQuoText: (...args: unknown[]) => sendMock(...args),
 }));
 const alertMock = vi.fn(async (alert: unknown) => void alert);
-vi.mock("@/lib/notify-owner", () => ({ notifyOwnerOfSystemProblem: (a: unknown) => alertMock(a) }));
+const moneyMock = vi.fn(async (alert: unknown) => void alert);
+vi.mock("@/lib/notify-owner", () => ({
+  notifyOwnerOfSystemProblem: (a: unknown) => alertMock(a),
+  notifyOwnerOfMoney: (a: unknown) => moneyMock(a),
+}));
 
 import { sendApprovedText, type SendRow } from "../rundown-send-store";
 import { TEXT_DRAFT_END, TEXT_DRAFT_START } from "../rundown-rules";
@@ -96,6 +100,7 @@ beforeEach(() => {
   graphMock.mockReset().mockImplementation(async () => card("Josh's edit"));
   sendMock.mockReset().mockResolvedValue({ ok: true, id: "ACmsg1" });
   alertMock.mockClear();
+  moneyMock.mockClear();
   vi.stubEnv("QUO_API_KEY", "set");
   happyDb();
 });
@@ -184,6 +189,22 @@ describe("sendApprovedText", () => {
     expect(await sendApprovedText(row({ send_attempts: 2 }), OWNER, ENABLED)).toMatchObject({ kind: "not_sent" });
   });
 
+  it("Quo timeout: final, flagged maybe sent, alert says check Quo (never 'nothing went out')", async () => {
+    sendMock.mockResolvedValueOnce({ ok: false, error: "Quo didn't answer within 10 seconds", maybeSent: true });
+    expect(await sendApprovedText(row(), OWNER, ENABLED)).toMatchObject({ kind: "not_sent", maybeSent: true });
+    const alert = JSON.stringify(alertMock.mock.calls[0]);
+    expect(alert).toContain("Check the thread in Quo");
+    expect(alert).not.toContain("Nothing went to the customer");
+  });
+
+  it("money card refused: alert goes to the private Money channel, not Teams General", async () => {
+    happyDb({ phone: "5085550100", sms_consent: false });
+    await sendApprovedText(row({ section: "money" }), OWNER, ENABLED);
+    expect(alertMock).not.toHaveBeenCalled();
+    expect(moneyMock).toHaveBeenCalledTimes(1);
+    expect(moneyMock.mock.calls[0][0]).toMatchObject({ text: false });
+  });
+
   it("already sent: no claim, no send", async () => {
     expect(await sendApprovedText(row({ sent_at: "2026-11-28T13:00:00.000Z" }), OWNER, ENABLED)).toEqual({ kind: "sent" });
     expect(calls).toHaveLength(0);
@@ -191,8 +212,11 @@ describe("sendApprovedText", () => {
 
   it("a claim left by a dead run: given up, owner told to check Quo, never resent", async () => {
     const out = await sendApprovedText(row({ send_claimed_at: "2026-11-28T00:00:00.000Z" }), OWNER, ENABLED);
-    expect(out).toMatchObject({ kind: "not_sent", reason: expect.stringContaining("Check the thread in Quo") });
+    expect(out).toMatchObject({ kind: "not_sent", maybeSent: true });
     expect(sendMock).not.toHaveBeenCalled();
     expect(alertMock).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(alertMock.mock.calls[0])).toContain("may or may not have reached the customer");
+    const giveUp = calls.find((c) => c.op === "update" && (c.payload as Record<string, unknown>).send_attempts === 3);
+    expect(String((giveUp?.payload as Record<string, unknown>).send_error)).toMatch(/^maybe sent: /);
   });
 });

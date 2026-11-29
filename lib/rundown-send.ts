@@ -123,11 +123,13 @@ export type PreSendStep =
   | { kind: "off" }
   | { kind: "sent" }
   | { kind: "wait" }
-  | { kind: "given_up"; reason: string }
+  | { kind: "given_up"; reason: string; maybeSent?: boolean }
   | { kind: "claim" };
 
-export const UNKNOWN_SEND_REASON =
-  "a send started but didn't finish, so it may or may not have gone out. Check the thread in Quo before texting again";
+export const UNKNOWN_SEND_REASON = "a send started but didn't finish";
+
+/** Stored on send_error when the customer may already have the text, so a later read still says so. */
+export const MAYBE_SENT_PREFIX = "maybe sent: ";
 
 export function preSendStep(
   item: SendItem,
@@ -139,8 +141,13 @@ export function preSendStep(
   if (!textCardSendable(item, ownerUserId, sendEnabledAt)) return { kind: "off" };
   const state = claimState(item, now);
   if (state === "busy") return { kind: "wait" };
-  if (state === "stale") return { kind: "given_up", reason: UNKNOWN_SEND_REASON };
-  if (state === "exhausted") return { kind: "given_up", reason: item.send_error?.trim() || "Quo didn't take it after several tries" };
+  if (state === "stale") return { kind: "given_up", reason: UNKNOWN_SEND_REASON, maybeSent: true };
+  if (state === "exhausted") {
+    const stored = item.send_error?.trim() ?? "";
+    const maybeSent = stored.startsWith(MAYBE_SENT_PREFIX);
+    const reason = (maybeSent ? stored.slice(MAYBE_SENT_PREFIX.length) : stored).trim() || "Quo didn't take it after several tries";
+    return { kind: "given_up", reason, maybeSent };
+  }
   return { kind: "claim" };
 }
 

@@ -68,13 +68,16 @@ export type SendOutcome =
   | { kind: "off" }
   | { kind: "sent" }
   /** Final: refused or failed. Josh texts from Quo himself if it still needs to go. */
-  | { kind: "not_sent"; reason: string }
+  | { kind: "not_sent"; reason: string; maybeSent?: boolean }
   /** Try again on the next sync (another run is sending, or Quo said try later). */
   | { kind: "wait" };
 
 /** The text-draft line under "Done in Planner: ...". */
 export function sendOutcomeLine(outcome: SendOutcome | undefined): string {
   if (outcome?.kind === "sent") return "Text sent via Quo.";
+  if (outcome?.kind === "not_sent" && outcome.maybeSent) {
+    return `Text may or may not have gone out via Quo: ${outcome.reason}. Check the thread in Quo before texting again.`;
+  }
   if (outcome?.kind === "not_sent") {
     return `Text not sent via Quo: ${outcome.reason}. Text from Quo yourself if it still needs to go.`;
   }

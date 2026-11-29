@@ -67,6 +67,7 @@ describe("sendQuoText", () => {
     const result = await sendQuoText("+15085550100", "Hi");
     expect(result.ok).toBe(false);
     expect(result.retryable).toBe(false);
+    expect(result.maybeSent).toBe(false);
     expect(result.error).toContain("Quo 400 User Opted Out");
     expect(result.error).not.toContain("5085550100");
   });
@@ -77,17 +78,20 @@ describe("sendQuoText", () => {
     fetchMock.mockResolvedValueOnce(json(503, {}));
     expect((await sendQuoText("+15085550100", "Hi")).retryable).toBe(true);
     fetchMock.mockResolvedValueOnce(json(500, {}));
-    expect((await sendQuoText("+15085550100", "Hi")).retryable).toBe(false);
+    const five = await sendQuoText("+15085550100", "Hi");
+    expect(five.retryable).toBe(false);
+    expect(five.maybeSent).toBe(true);
   });
 
-  it("timeout: never thrown, not retryable, tells Josh to check Quo", async () => {
+  it("timeout: never thrown, not retryable, flagged as maybe sent", async () => {
     const err = new Error("timed out");
     err.name = "TimeoutError";
     fetchMock.mockRejectedValueOnce(err);
     const result = await sendQuoText("+15085550100", "Hi");
     expect(result.ok).toBe(false);
     expect(result.retryable).toBeFalsy();
-    expect(result.error).toContain("Check Quo");
+    expect(result.maybeSent).toBe(true);
+    expect(result.error).toContain("10 seconds");
   });
 });
 
