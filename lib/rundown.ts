@@ -1,5 +1,6 @@
 import { supabase } from "@/lib/supabase";
 import { mergeRun, type RundownBody, type RundownItemRow } from "@/lib/rundown-rules";
+import { stateDoneBy } from "@/lib/rundown-done";
 
 /**
  * Daily rundown storage: one run per POST, one row per item key (SQL 0087).
@@ -167,48 +168,62 @@ export type RundownStateItem = {
   last_run_date: string;
   on_planner: boolean;
   sent_at: string | null;
+  crm_logged: boolean | null;
 };
 
 /**
  * Items for one bot so Grok can stop repeating finished ones: every open item, plus
  * items finished since `since` (default: the last 14 days).
+ * crm_logged: the completion was written into the CRM (job note or /log, SQL 0088);
+ * null before SQL 0088 runs.
  */
 export async function rundownState(bot: string, since: string | null) {
   const sinceIso = since ?? new Date(Date.now() - 14 * 86_400_000).toISOString();
-  const columns = "key, section, title, status, done_at, done_by, done_source, last_run_date, planner_task_id, sent_at";
-  const [open, finished] = await Promise.all([
-    supabase.from("rundown_items").select(columns).eq("bot", bot).eq("status", "open").order("first_seen_at").limit(1000),
-    supabase
-      .from("rundown_items")
-      .select(columns)
-      .eq("bot", bot)
-      .neq("status", "open")
-      .gte("done_at", sinceIso)
-      .order("done_at", { ascending: false })
-      .limit(1000),
-  ]);
+  const base = "key, section, title, status, done_at, done_by, done_source, last_run_date, planner_task_id, sent_at";
+  const read = (columns: string) =>
+    Promise.all([
+      supabase.from("rundown_items").select(columns).eq("bot", bot).eq("status", "open").order("first_seen_at").limit(1000),
+      supabase
+        .from("rundown_items")
+        .select(columns)
+        .eq("bot", bot)
+        .neq("status", "open")
+        .gte("done_at", sinceIso)
+        .order("done_at", { ascending: false })
+        .limit(1000),
+    ]);
+  let [open, finished] = await read(`${base}, crm_logged_at`);
+  const hasCrmColumn = !/crm_logged_at/.test(open.error?.message ?? finished.error?.message ?? "");
+  if (!hasCrmColumn) [open, finished] = await read(base);
   if (open.error || finished.error) {
     const message = open.error?.message ?? finished.error?.message;
     if (missingTable(message)) return { ok: false as const, status: 503, error: "Rundown tables not set up yet (SQL 0087)." };
     return { ok: false as const, status: 500, error: "Couldn't read items. Try again." };
   }
+  const { data: planner } = await supabase.from("rundown_planner").select("owner_user_id").eq("id", 1).maybeSingle();
+  const ownerUserId = (planner?.owner_user_id as string | null | undefined) ?? null;
   const shape = (r: Record<string, unknown>): RundownStateItem => ({
     key: r.key as string,
     section: r.section as string,
     title: r.title as string,
     status: r.status as string,
     done_at: (r.done_at as string | null) ?? null,
-    // A Planner user id is only "josh" to Grok; the id itself means nothing to it.
-    done_by: r.done_source === "planner" ? "josh" : ((r.done_by as string | null) ?? null),
+    // A Planner user id means nothing to Grok: "josh", or "someone_else" if not the plan owner.
+    done_by: stateDoneBy(
+      { done_by: (r.done_by as string | null) ?? null, done_source: (r.done_source as string | null) ?? null },
+      ownerUserId
+    ),
     done_source: (r.done_source as string | null) ?? null,
     last_run_date: r.last_run_date as string,
     on_planner: Boolean(r.planner_task_id),
     sent_at: (r.sent_at as string | null) ?? null,
+    crm_logged: hasCrmColumn ? Boolean(r.crm_logged_at) : null,
   });
+  const rows = (data: unknown) => ((data ?? []) as Record<string, unknown>[]).map(shape);
   return {
     ok: true as const,
     since: sinceIso,
-    open: (open.data ?? []).map(shape),
-    finished: (finished.data ?? []).map(shape),
+    open: rows(open.data),
+    finished: rows(finished.data),
   };
 }

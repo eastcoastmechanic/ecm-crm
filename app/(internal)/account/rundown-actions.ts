@@ -30,7 +30,12 @@ export async function syncRundownNow(): Promise<RundownActionState> {
   revalidatePath("/account");
   if (!summary.configured) return { error: "The planner isn't set up yet." };
   const pulled = summary.pulled ? `${summary.pulled.done} done, ${summary.pulled.dropped} removed. ` : "Couldn't read Planner. ";
+  const crm = summary.crm?.needsSql
+    ? "Run SQL 0088 to log finished cards in the CRM. "
+    : summary.crm && summary.crm.logged + summary.crm.failed > 0
+      ? `${summary.crm.logged} logged in the CRM${summary.crm.failed ? `, ${summary.crm.failed} not yet` : ""}. `
+      : "";
   return {
-    message: `${pulled}${summary.pushed} card(s) written${summary.failed ? `, ${summary.failed} failed (retries hourly)` : ""}${summary.remaining ? ", more waiting" : ""}.`,
+    message: `${pulled}${crm}${summary.pushed} card(s) written${summary.failed ? `, ${summary.failed} failed (retries hourly)` : ""}${summary.remaining ? ", more waiting" : ""}.`,
   };
 }

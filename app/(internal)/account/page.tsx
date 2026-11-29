@@ -10,6 +10,7 @@ import RundownCard, { type RundownOverview } from "./RundownCard";
 import { getStaffRole } from "@/lib/require-role";
 import { supabase as db } from "@/lib/supabase";
 import { connectionStatus } from "@/lib/microsoft-delegated";
+import { bucketFor, type RundownItemRow } from "@/lib/rundown-rules";
 import { headingClass, subTextClass, buttonClass } from "../ui";
 
 // Creating the Daily Rundown planner waits on Microsoft (a new group can take a while).
@@ -25,12 +26,15 @@ async function loadRundownOverview(): Promise<RundownOverview> {
       .order("received_at", { ascending: false })
       .limit(1)
       .maybeSingle(),
-    db.from("rundown_items").select("section").eq("status", "open").limit(2000),
+    db.from("rundown_items").select("section, text_draft").eq("status", "open").limit(2000),
     db.from("rundown_items").select("id", { count: "exact", head: true }).eq("needs_push", true),
     db.from("rundown_items").select("id", { count: "exact", head: true }).eq("needs_push", true).not("push_error", "is", null),
   ]);
   const openBySection: Record<string, number> = {};
-  for (const row of open.data ?? []) openBySection[row.section as string] = (openBySection[row.section as string] ?? 0) + 1;
+  for (const row of open.data ?? []) {
+    const bucket = bucketFor(row as Pick<RundownItemRow, "section" | "text_draft">);
+    openBySection[bucket] = (openBySection[bucket] ?? 0) + 1;
+  }
   const buckets = (config.data?.buckets ?? {}) as Record<string, string>;
   return {
     tableMissing: Boolean(config.error || run.error || open.error),

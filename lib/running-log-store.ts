@@ -13,6 +13,7 @@ import {
   jobLabel,
   LOG_MIGRATION_MESSAGE,
   LOG_TEAMS_CHANNEL,
+  MAX_LOG_LENGTH,
   logEntryLine,
   matchLogEntries,
   parseOptionalId,
@@ -135,6 +136,55 @@ export async function createLogEntry(
     }
   }
   return { ok: true, id: data.id as string };
+}
+
+/**
+ * An entry written by the CRM itself (no signed-in person), for example the Daily Rundown
+ * logging a card Josh completed. Server-side callers only: no role check here, so never
+ * call it from anything a browser can reach. Unlike createLogEntry it does not copy to the
+ * job Notebook (the caller decides that), and the Teams post is optional: pass
+ * teams: false for anything with money, since a log channel may have techs in it.
+ *
+ * `rundownItemId` makes it once-only (log_entries.rundown_item_id is unique, SQL 0088):
+ * a repeat returns { ok: true, already: true } and posts nothing.
+ */
+export async function addSystemLogEntry(input: {
+  section: LogSection;
+  body: string;
+  jobId: string | null;
+  customerId: string | null;
+  via: string;
+  teams: boolean;
+  rundownItemId: string;
+}): Promise<{ ok: true; already?: boolean } | { ok: false; error: string }> {
+  const body = input.body.trim().slice(0, MAX_LOG_LENGTH);
+  if (!body) return { ok: false, error: "empty entry" };
+  const { data, error } = await supabase
+    .from("log_entries")
+    .insert({
+      section: input.section,
+      body,
+      job_id: input.jobId,
+      customer_id: input.customerId,
+      created_by: null,
+      rundown_item_id: input.rundownItemId,
+    })
+    .select("id, created_at")
+    .single();
+  if (error?.code === "23505") return { ok: true, already: true };
+  if (error || !data) return { ok: false, error: `log entry: ${error?.code ?? "error"}` };
+  if (input.teams) {
+    await postLogEntryToTeams({
+      section: input.section,
+      body,
+      createdAt: data.created_at as string,
+      author: null,
+      via: input.via,
+      jobId: input.jobId,
+      customerId: input.customerId,
+    });
+  }
+  return { ok: true };
 }
 
 /** Folds or unfolds one entry by id. */
