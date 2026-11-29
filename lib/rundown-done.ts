@@ -15,7 +15,8 @@ import type { RundownItemRow } from "@/lib/rundown-rules";
  * and no Teams post (the log channels may have techs in them). They still land on /log,
  * which is owner and office only.
  *
- * Nothing here changes a job status or money, and nothing is sent to a customer.
+ * Nothing here changes a job status or money. A text card's draft is sent (or refused) by
+ * lib/rundown-send-store.ts first; the log line here says which.
  */
 
 /** Sources that carry prices or money (quotes, invoices, Mass Save rebates). */
@@ -25,14 +26,6 @@ export const MONEY_SOURCES = ["invoice", "quote", "mass_save"] as const;
 export const DONE_LOG_WINDOW_DAYS = 14;
 
 export const DONE_NOTE_AUTHOR = "Daily Rundown";
-
-/**
- * Step 4 (Quo send) hook. Text cards ("Texts to approve") completed before step 4 ships
- * must never be sent: they were completed when completing meant "done", not "send it".
- * Step 4 sets this to the time it goes live and sends only cards that pass
- * textCardSendable. Until then it is null and nothing is ever sendable.
- */
-export const QUO_SEND_STARTS_AT: string | null = null;
 
 export type DoneItem = Pick<
   RundownItemRow,
@@ -69,26 +62,32 @@ export function logSectionFor(item: Pick<DoneItem, "source" | "text_draft" | "jo
   return "plans";
 }
 
-/**
- * Whether a completed text card may be sent through Quo. Always false until step 4 sets
- * QUO_SEND_STARTS_AT; after that only cards Josh completed at or after that time, never
- * one already sent. Consent (sms_consent + canText) is still checked by the sender.
- */
-export function textCardSendable(
-  item: DoneItem,
-  ownerUserId: string | null,
-  sendStartsAt: string | null = QUO_SEND_STARTS_AT
-): boolean {
-  if (!sendStartsAt || !item.text_draft || item.sent_at) return false;
-  if (item.status !== "done" || item.done_source !== "planner" || !item.done_at) return false;
-  if (!completedByOwner(item.done_by, ownerUserId)) return false;
-  return new Date(item.done_at).getTime() >= new Date(sendStartsAt).getTime();
+/** What happened to a text card's draft (step 4, lib/rundown-send.ts), for the CRM log line. */
+export type SendOutcome =
+  /** Not a send case: sending was off, or the card was completed before it was turned on. */
+  | { kind: "off" }
+  | { kind: "sent" }
+  /** Final: refused or failed. Josh texts from Quo himself if it still needs to go. */
+  | { kind: "not_sent"; reason: string; maybeSent?: boolean }
+  /** Try again on the next sync (another run is sending, or Quo said try later). */
+  | { kind: "wait" };
+
+/** The text-draft line under "Done in Planner: ...". */
+export function sendOutcomeLine(outcome: SendOutcome | undefined): string {
+  if (outcome?.kind === "sent") return "Text sent via Quo.";
+  if (outcome?.kind === "not_sent" && outcome.maybeSent) {
+    return `Text may or may not have gone out via Quo: ${outcome.reason}. Check the thread in Quo before texting again.`;
+  }
+  if (outcome?.kind === "not_sent") {
+    return `Text not sent via Quo: ${outcome.reason}. Text from Quo yourself if it still needs to go.`;
+  }
+  return "Text draft not sent from the board (Quo sending was off when you completed it); text from Quo yourself if it still needs to go.";
 }
 
 /** "Done in Planner: <title> (11/27/2026, 9:02 AM)". `when` is already New York time. */
-export function doneLine(item: Pick<DoneItem, "title" | "text_draft">, when: string): string {
+export function doneLine(item: Pick<DoneItem, "title" | "text_draft">, when: string, outcome?: SendOutcome): string {
   const base = `Done in Planner: ${item.title.trim()} (${when})`;
-  return item.text_draft ? `${base}\nText draft not sent from the board; text from Quo yourself if it still needs to go.` : base;
+  return item.text_draft ? `${base}\n${sendOutcomeLine(outcome)}` : base;
 }
 
 export type DoneLogPlan =
@@ -120,11 +119,12 @@ export function doneLogPlan(
   item: DoneItem,
   ownerUserId: string | null,
   when: string,
-  appUrl: string
+  appUrl: string,
+  outcome?: SendOutcome
 ): DoneLogPlan {
   if (!completedByOwner(item.done_by, ownerUserId)) return { kind: "not_owner" };
   const money = isMoneyItem(item);
-  const line = doneLine(item, when);
+  const line = doneLine(item, when, outcome);
   const customerId = item.customer_id ?? item.text_draft?.customer_id ?? null;
   const leadLink = item.lead_id ? `\nLead: ${appUrl.replace(/\/$/, "")}/leads` : "";
 

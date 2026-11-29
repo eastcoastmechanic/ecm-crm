@@ -11,10 +11,35 @@ import { getStaffRole } from "@/lib/require-role";
 import { supabase as db } from "@/lib/supabase";
 import { connectionStatus } from "@/lib/microsoft-delegated";
 import { bucketFor, type RundownItemRow } from "@/lib/rundown-rules";
+import { etDateKey, etDayRange } from "@/lib/tz";
 import { headingClass, subTextClass, buttonClass } from "../ui";
 
 // Creating the Daily Rundown planner waits on Microsoft (a new group can take a while).
 export const maxDuration = 60;
+
+/** Quo sending (SQL 0089): toggle time, which settings exist (names only) and today's counts in New York. */
+async function loadQuoOverview(): Promise<RundownOverview["quo"]> {
+  const { start } = etDayRange(etDateKey());
+  const since = start.toISOString();
+  const [toggle, sent, refused] = await Promise.all([
+    db.from("rundown_planner").select("quo_send_enabled_at").eq("id", 1).maybeSingle(),
+    db.from("rundown_items").select("id", { count: "exact", head: true }).gte("sent_at", since),
+    db
+      .from("rundown_items")
+      .select("id", { count: "exact", head: true })
+      .is("sent_at", null)
+      .not("send_error", "is", null)
+      .gte("done_at", since),
+  ]);
+  return {
+    columnsReady: !toggle.error && !refused.error,
+    enabledAt: (toggle.data?.quo_send_enabled_at as string | null | undefined) ?? null,
+    apiKeySet: Boolean(process.env.QUO_API_KEY?.trim()),
+    fromSet: Boolean(process.env.QUO_FROM_NUMBER?.trim()),
+    sentToday: sent.count ?? 0,
+    refusedToday: refused.count ?? 0,
+  };
+}
 
 /** Owner only: latest rundown run and open items (they carry money flags). */
 async function loadRundownOverview(): Promise<RundownOverview> {
@@ -36,7 +61,9 @@ async function loadRundownOverview(): Promise<RundownOverview> {
     openBySection[bucket] = (openBySection[bucket] ?? 0) + 1;
   }
   const buckets = (config.data?.buckets ?? {}) as Record<string, string>;
+  const quo = await loadQuoOverview();
   return {
+    quo,
     tableMissing: Boolean(config.error || run.error || open.error),
     planReady: Boolean(config.data?.plan_id) && Object.keys(buckets).length >= 6 && Boolean(config.data?.labels_set),
     groupMade: Boolean(config.data?.group_id),

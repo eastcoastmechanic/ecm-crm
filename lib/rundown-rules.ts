@@ -322,14 +322,23 @@ export const TEXT_DRAFT_START = "----- TEXT DRAFT (edit the wording between thes
 export const TEXT_DRAFT_END = "----- END TEXT DRAFT -----";
 export const DESCRIPTION_MAX = 25_000;
 
-/** The draft wording from a card description, or null when the markers are gone. For the later send step. */
-export function readTextDraft(description: string | null | undefined): string | null {
+/**
+ * The wording between the markers, trimmed: "" when Josh emptied it, null only when the
+ * markers are gone. The Quo send (lib/rundown-send.ts) uses this, so an emptied draft is
+ * refused rather than replaced by the stored one.
+ */
+export function readTextDraftBetweenMarkers(description: string | null | undefined): string | null {
   const text = description ?? "";
   const start = text.indexOf(TEXT_DRAFT_START);
+  if (start < 0) return null;
   const end = text.indexOf(TEXT_DRAFT_END, start + TEXT_DRAFT_START.length);
-  if (start < 0 || end < 0) return null;
-  const body = text.slice(start + TEXT_DRAFT_START.length, end).trim();
-  return body || null;
+  if (end < 0) return null;
+  return text.slice(start + TEXT_DRAFT_START.length, end).trim();
+}
+
+/** The draft wording from a card description, or null when the markers are gone or empty. */
+export function readTextDraft(description: string | null | undefined): string | null {
+  return readTextDraftBetweenMarkers(description) || null;
 }
 
 /** Card notes: the detail, the text draft (clearly marked), CRM links, and the item key. */
@@ -343,7 +352,7 @@ export function cardDescription(item: RundownItemRow, appUrl: string): string {
         TEXT_DRAFT_START,
         item.text_draft.body,
         TEXT_DRAFT_END,
-        "Not sent yet. Sending from this card comes in a later update; for now text from Quo yourself.",
+        "Completing this card approves it: the CRM texts the wording between the lines from your Quo number, to the phone on the customer's CRM record (only with text consent), when \"Send approved texts through Quo\" is on in /account. With it off nothing is sent; text from Quo yourself.",
       ].join("\n")
     );
   }

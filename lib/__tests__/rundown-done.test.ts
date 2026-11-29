@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   DONE_LOG_WINDOW_DAYS,
-  QUO_SEND_STARTS_AT,
   completedByOwner,
   doneLine,
   doneLogPlan,
@@ -11,7 +10,6 @@ import {
   resultFor,
   shouldRetryFailedPushes,
   stateDoneBy,
-  textCardSendable,
   type DoneItem,
 } from "../rundown-done";
 
@@ -175,25 +173,26 @@ describe("doneLogPlan", () => {
   });
 });
 
-describe("textCardSendable (step 4 hook)", () => {
+describe("text card log lines (step 4)", () => {
   const text = item({ text_draft: { customer_id: CUSTOMER, body: "Hi" } });
 
-  it("nothing is sendable until step 4 sets the start time", () => {
-    expect(QUO_SEND_STARTS_AT).toBeNull();
-    expect(textCardSendable(text, OWNER)).toBe(false);
+  it("sent: says it went via Quo", () => {
+    expect(doneLine(text, WHEN, { kind: "sent" })).toBe(`Done in Planner: Call back about the boiler (${WHEN})\nText sent via Quo.`);
   });
 
-  it("cards completed before the start time never send", () => {
-    expect(textCardSendable(text, OWNER, "2026-11-28T00:00:00Z")).toBe(false);
+  it("not sent: says why", () => {
+    const line = doneLine(text, WHEN, { kind: "not_sent", reason: "no text consent on the customer" });
+    expect(line).toContain("Text not sent via Quo: no text consent on the customer.");
   });
 
-  it("after the start time: only Josh's completions, only once, only text cards", () => {
-    const start = "2026-11-27T00:00:00Z";
-    expect(textCardSendable(text, OWNER, start)).toBe(true);
-    expect(textCardSendable({ ...text, done_by: "someone" }, OWNER, start)).toBe(false);
-    expect(textCardSendable({ ...text, sent_at: "2026-11-27T15:00:00Z" }, OWNER, start)).toBe(false);
-    expect(textCardSendable({ ...text, done_source: "grok" }, OWNER, start)).toBe(false);
-    expect(textCardSendable(item(), OWNER, start)).toBe(false);
+  it("sending off: the old not-sent line", () => {
+    expect(doneLine(text, WHEN, { kind: "off" })).toContain("Quo sending was off");
+  });
+
+  it("the plan carries the outcome into the log entry", () => {
+    const plan = doneLogPlan(text, OWNER, WHEN, APP, { kind: "sent" });
+    expect(plan).toMatchObject({ kind: "log", section: "texts" });
+    expect(plan.kind === "log" && plan.body).toContain("Text sent via Quo.");
   });
 });
 
