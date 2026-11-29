@@ -3,7 +3,7 @@
 import { useActionState, useState, useTransition } from "react";
 import SubmitButton from "../SubmitButton";
 import { buttonClass, buttonSecondaryClass, errorClass, inputClass, itemSubClass, subTextClass } from "../ui";
-import { createRundownPlanner, syncRundownNow, type RundownActionState } from "./rundown-actions";
+import { createRundownPlanner, setQuoSending, syncRundownNow, type RundownActionState } from "./rundown-actions";
 
 export type RundownOverview = {
   tableMissing: boolean;
@@ -16,7 +16,67 @@ export type RundownOverview = {
   openBySection: Record<string, number>;
   waitingToPush: number;
   pushErrors: number;
+  /** Sending approved text cards through Quo (SQL 0089). */
+  quo: {
+    columnsReady: boolean;
+    enabledAt: string | null;
+    /** Whether the settings exist. Never their values. */
+    apiKeySet: boolean;
+    fromSet: boolean;
+    sentToday: number;
+    /** Refused or failed for good today (New York day). */
+    refusedToday: number;
+  };
 };
+
+function QuoSending({ quo, planReady }: { quo: RundownOverview["quo"]; planReady: boolean }) {
+  const [state, setState] = useState<RundownActionState>(null);
+  const [saving, startSave] = useTransition();
+  const on = Boolean(quo.enabledAt);
+  const toggle = (enabled: boolean) =>
+    startSave(async () => {
+      setState(await setQuoSending(enabled));
+    });
+
+  return (
+    <div className="flex flex-col gap-2 border-t border-white/10 pt-3">
+      <div className="text-white">Send approved texts through Quo</div>
+      <p className={subTextClass}>
+        When on, completing a card in &quot;Texts to approve&quot; texts the wording between the lines on the card (your
+        edit wins) from your Quo number, to the phone on the customer&apos;s CRM record. Only customers with text consent
+        who haven&apos;t opted out. Each card sends once. Cards completed before you turn this on are never sent.
+      </p>
+      {!quo.columnsReady ? (
+        <p className={itemSubClass}>Run SQL 0089 first, then this switch turns on.</p>
+      ) : (
+        <>
+          <div className={itemSubClass}>
+            {on ? `On since ${when(quo.enabledAt)}.` : "Off. Completing a text card sends nothing."} QUO_API_KEY{" "}
+            {quo.apiKeySet ? "set" : "not set"} · QUO_FROM_NUMBER{" "}
+            {quo.fromSet ? "set" : "not set (used only if the Quo workspace has exactly one number)"}.
+          </div>
+          <div className={itemSubClass}>
+            Today: {quo.sentToday} sent via Quo, {quo.refusedToday} not sent.
+          </div>
+          <button
+            type="button"
+            disabled={saving || !planReady}
+            className={`${on ? buttonSecondaryClass : buttonClass} w-fit`}
+            onClick={() => toggle(!on)}
+          >
+            {saving ? "Saving…" : on ? "Turn off Quo sending" : "Turn on Quo sending"}
+          </button>
+        </>
+      )}
+      {state?.error && (
+        <p role="alert" className={errorClass}>
+          {state.error}
+        </p>
+      )}
+      {state?.message && <p className={itemSubClass}>{state.message}</p>}
+    </div>
+  );
+}
 
 // Board order, left to right (same as RUNDOWN_BUCKETS in lib/rundown-rules.ts).
 const SECTION_NAMES: Record<string, string> = {
@@ -122,6 +182,8 @@ export default function RundownCard({ overview, defaultSignIn }: { overview: Run
       )}
       {syncState?.error && <p className={errorClass}>{syncState.error}</p>}
       {syncState?.message && <p className={itemSubClass}>{syncState.message}</p>}
+
+      <QuoSending quo={overview.quo} planReady={overview.planReady} />
     </div>
   );
 }

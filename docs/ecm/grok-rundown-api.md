@@ -50,7 +50,7 @@ Rules:
 - "What happened" cards close on their own once you haven't repeated them for 2 days.
 - If you change `section`, the card moves. If Josh moved, re-dated or relabelled a card by hand, it stays where he put it until you change that same field. If Josh edited the card's notes (for example the text draft wording), his edit is kept.
 - `job_id`, `lead_id` and `customer_id` that don't exist in the CRM are dropped with a warning; the item still saves.
-- `text_draft` is a suggested customer text. **Nothing is sent yet.** In a later update, Josh completing the card will send it through Quo, only if the customer has text consent. Text cards completed before that update are only marked done; they are never sent later. Write it the way Josh talks: short, plain, no sales fluff.
+- `text_draft` is a suggested customer text. **You never send it yourself** (not from Quo, not any other way). The CRM sends it from Josh's Quo number only after Josh approves it by completing the card in Planner, and only when "Send approved texts through Quo" is on in /account. The wording sent is what's between the lines on the card (Josh's edit wins). The phone always comes from the customer's CRM record, never from you; the customer must have text consent and not have opted out. Each card sends once. Text cards completed before Josh turned sending on are never sent. Write it the way Josh talks: short, plain, no sales fluff, max 1000 characters.
 - Posting the same rundown twice is safe.
 
 Reply (200):
@@ -93,7 +93,9 @@ Errors: 401 (bad or missing key), 400 `{ "error": "Invalid rundown", "details": 
 - linked to a lead: a /log entry for the lead, and the lead's next step cleared if it was this card;
 - anything else: one /log entry (Texts, Jobs or Plans). Money items go to /log only, never a job note or a Teams channel.
 
-The CRM reads Planner every 5 minutes, so a card Josh completes shows here as done within about 5 minutes. Completing a card never changes a job's status or money and never texts a customer.
+`sent_at`: when the CRM texted that card's `text_draft` through Quo after Josh approved it; null if it wasn't sent (sending off, no consent, opted out, no phone, Quo not set up, or Quo refused it). If `sent_at` is set, the customer has the text: don't draft the same text again. The /log line for the card says "Text sent via Quo" or why not.
+
+The CRM reads Planner every 5 minutes, so a card Josh completes shows here as done within about 5 minutes. Completing a card never changes a job's status or money. The only thing it ever sends a customer is an approved `text_draft`, as above.
 
 **Leave finished items out of the next rundown.** Anything in `finished` is done: don't send its key again. (If you do, nothing changes and it comes back in `already_done`.) If you know an open item is finished, put its key in `closed_keys`.
 
@@ -180,8 +182,9 @@ After you write the ECM DAILY RUNDOWN, also send it to the CRM as JSON.
    "urgent" for today, "important" for this week, else "normal". due as YYYY-MM-DD
    when there is a real date.
 6. If a customer is waiting on a text reply, add text_draft {"customer_id": "<uuid>",
-   "body": "<the text>"}: short, plain, signed "- Josh, East Coast Mechanical". It is
-   NOT sent; Josh approves it on his board.
+   "body": "<the text>"}: short, plain, signed "- Josh, East Coast Mechanical", max
+   1000 characters. NEVER send it yourself. Josh approves it on his board and the CRM
+   texts it from his Quo number; /api/rundown/state shows sent_at once it went out.
 7. When you know something is finished, put its key in closed_keys.
 8. If the reply is 400, fix the fields listed in "details" and post again. Posting
    twice is safe.
