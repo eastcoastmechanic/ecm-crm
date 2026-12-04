@@ -553,6 +553,29 @@ describe("stripe webhook", () => {
       expect(lastAlert()?.title).toMatch(/more than one/);
     });
 
+    it("passes a zero amount through so a $0 Stripe invoice cannot mark a real invoice paid", async () => {
+      h.byId = { id: "doc1", doc_number: "INV-1", type: "invoice" };
+      h.paidResult = { ok: false, updated: false, receipt: "not_sent", mismatch: true, error: "nope" };
+      h.event = {
+        type: "invoice.paid",
+        data: { object: { id: "in_0", number: "INV-1", amount_paid: 0, payment_intent: "pi_0", metadata: { document_id: "doc1" } } },
+      };
+      expect((await POST(req())).status).toBe(200);
+      expect(h.record).toHaveBeenCalledWith(expect.objectContaining({ documentId: "doc1", amountCents: 0 }));
+      expect(lastAlert()?.body).toMatch(/NOT marked paid/);
+    });
+
+    it("does not record a hosted invoice payment that reports no amount", async () => {
+      h.byId = { id: "doc1", doc_number: "INV-1", type: "invoice" };
+      h.event = {
+        type: "invoice.paid",
+        data: { object: { id: "in_blank", number: "INV-1", metadata: { document_id: "doc1" } } },
+      };
+      expect((await POST(req())).status).toBe(200);
+      expect(h.record).not.toHaveBeenCalled();
+      expect(lastAlert()?.title).toMatch(/no amount/);
+    });
+
     it("alerts when metadata points at an invoice the CRM does not have", async () => {
       h.byId = null;
       h.event = {

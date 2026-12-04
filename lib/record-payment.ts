@@ -121,7 +121,7 @@ async function storePaymentFacts(row: InvoiceRow, input: RecordPaymentInput, ref
   }
 }
 
-type Claim = { won: boolean; columnMissing: boolean };
+type Claim = { won: boolean; columnMissing: boolean; error?: string };
 
 async function claimReceipt(documentId: string, reference: string | null): Promise<Claim> {
   const { data, error } = await supabase
@@ -133,7 +133,7 @@ async function claimReceipt(documentId: string, reference: string | null): Promi
   if (error) {
     if (missingColumn(error.message)) return { won: false, columnMissing: true };
     console.error(`[record-payment] receipt claim failed for ${documentId}: ${error.message}`);
-    return { won: false, columnMissing: false };
+    return { won: false, columnMissing: false, error: error.message };
   }
   return { won: (data?.length ?? 0) > 0, columnMissing: false };
 }
@@ -201,6 +201,8 @@ export async function recordPayment(input: RecordPaymentInput): Promise<RecordPa
   if (!email) return { ok: true, updated, receipt: "skipped_no_email" };
 
   const claim = await claimReceipt(row.id, reference);
+  // A database error is not "already sent". The webhook must retry, or the receipt never goes out.
+  if (claim.error) return { ok: false, updated, receipt: "failed", error: "Couldn't save the receipt. Try again." };
   // No receipt column yet: only the call that actually flipped the invoice to paid sends,
   // so a retry (updated false) cannot send a second email.
   if (claim.columnMissing && !updated) return { ok: true, updated, receipt: "already_sent" };

@@ -173,8 +173,9 @@ type HostedIntent = {
   invoice?: string | { id: string } | null;
 };
 
-function positiveCents(value: number | null | undefined): number | null {
-  return value != null && value > 0 ? value : null;
+/** Keep a reported 0. Only a missing amount becomes null, and that must not mark an invoice paid. */
+function reportedCents(value: number | null | undefined): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
 /** Stripe says an invoice was paid outside the CRM checkout button. Match it, then record it. */
@@ -186,7 +187,7 @@ async function handleInvoicePaid(invoice: HostedInvoice): Promise<string | null>
   return recordMatchedStripePayment({
     documentId: invoice.metadata?.document_id ?? invoice.metadata?.crm_document_id ?? null,
     number: invoice.number ?? null,
-    amountCents: positiveCents(invoice.amount_paid),
+    amountCents: reportedCents(invoice.amount_paid),
     paymentIntentId,
     paidAt,
     reference: paymentIntentId ?? (invoice.id ? `stripe-invoice:${invoice.id}` : null),
@@ -202,7 +203,7 @@ async function handleInvoicePaid(invoice: HostedInvoice): Promise<string | null>
 async function handlePaymentIntentSucceeded(intent: HostedIntent): Promise<string | null> {
   if (intent.metadata?.kind === DEPOSIT_KIND) return null;
   if (intent.metadata?.service_contract_id && !intent.metadata.document_id) return null;
-  const amountCents = positiveCents(intent.amount_received ?? intent.amount);
+  const amountCents = reportedCents(intent.amount_received ?? intent.amount);
   const paidAt = intent.created ? new Date(intent.created * 1000).toISOString() : null;
   if (intent.metadata?.document_id) {
     return recordMatchedStripePayment({
@@ -270,6 +271,17 @@ async function recordMatchedStripePayment(opts: {
     await notifyOwnerOfMoney({
       title: `Stripe payment ${why}`,
       body: `Stripe ${opts.stripeId}${opts.number ? ` (invoice number ${opts.number})` : ""} for ${centsToMoney(opts.amountCents)} ${why}. Nothing was marked paid. Match it in the CRM with Record payment if it belongs on an invoice.`,
+    });
+    return null;
+  }
+
+  // A hosted invoice event with no amount, or amount 0, must not skip the check.
+  // 0 is passed through so it is compared with the invoice total. A missing amount stops here.
+  if (opts.amountCents == null) {
+    await notifyOwnerOfMoney({
+      title: "Stripe payment had no amount",
+      body: `Stripe ${opts.stripeId}${opts.number ? ` (invoice number ${opts.number})` : ""} matched a CRM invoice but reported no amount. The invoice was NOT marked paid.`,
+      path: `/documents/${match.documentId}`,
     });
     return null;
   }

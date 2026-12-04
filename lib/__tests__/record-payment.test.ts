@@ -21,6 +21,7 @@ const h = vi.hoisted(() => ({
   row: null as Row | null,
   sends: 0,
   failSend: false,
+  claimError: null as string | null,
   pauses: [] as Record<string, unknown>[],
 }));
 
@@ -58,6 +59,7 @@ function answer(call: Call) {
   }
   if (update && "receipt_sent_at" in update) {
     if (!row) return { data: [], error: null };
+    if (update.receipt_sent_at && h.claimError) return { data: null, error: { message: h.claimError } };
     if (update.receipt_sent_at) {
       if (row.receipt_sent_at) return { data: [], error: null };
       row.receipt_sent_at = String(update.receipt_sent_at);
@@ -101,6 +103,7 @@ beforeEach(() => {
   h.row = unpaid();
   h.sends = 0;
   h.failSend = false;
+  h.claimError = null;
   h.pauses = [];
 });
 
@@ -127,6 +130,13 @@ describe("recordPayment", () => {
     expect(again).toMatchObject({ ok: true, updated: false, receipt: "already_sent" });
     expect(again.duplicate).toBeUndefined();
     expect(h.sends).toBe(1);
+  });
+
+  it("does not mark paid when the reported amount is zero", async () => {
+    const result = await recordPayment({ documentId: "doc1", method: "stripe", amountCents: 0, reference: "pi_0" });
+    expect(result.mismatch).toBe(true);
+    expect(h.row?.status).toBe("sent");
+    expect(h.sends).toBe(0);
   });
 
   it("does not mark paid or email when the amount does not match", async () => {
@@ -162,6 +172,15 @@ describe("recordPayment", () => {
     expect(h.sends).toBe(2);
     expect((await recordPayment(input)).receipt).toBe("already_sent");
     expect(h.sends).toBe(2);
+  });
+
+  it("asks the caller to retry when saving the receipt claim fails", async () => {
+    h.claimError = "db down";
+    const result = await recordPayment({ documentId: "doc1", method: "check", amountCents: 25000, reference: "1042" });
+    expect(result).toMatchObject({ ok: false, updated: true, receipt: "failed" });
+    expect(result.error).toMatch(/receipt/i);
+    expect(h.sends).toBe(0);
+    expect(h.row?.receipt_sent_at).toBeNull();
   });
 
   it("records the payment and skips the email when there is no address", async () => {
