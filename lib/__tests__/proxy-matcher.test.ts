@@ -142,6 +142,12 @@ describe("proxy strips forged staff headers", () => {
     expect(forwarded(response)).not.toHaveProperty("x-staff-role");
   });
 
+  it("the employee checklist link stays public", () => {
+    expect(isInternalPath("/day/11111111-1111-4111-8111-111111111111")).toBe(false);
+    expect(matcher.test("/day/11111111-1111-4111-8111-111111111111")).toBe(true);
+    expect(isInternalPath("/employee-day")).toBe(true);
+  });
+
   it("an internal page with a forged header and no sign-in goes to login", async () => {
     const response = await proxy(new NextRequest("https://crm.test/log", { headers: FORGED }));
     expect(response.status).toBe(307);
