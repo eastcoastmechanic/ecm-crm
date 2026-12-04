@@ -75,10 +75,10 @@ vi.mock("@/lib/square", () => ({
   bulkRetrieveSquareCustomers: async () => new Map(),
 }));
 
-vi.mock("@/lib/document-paid", () => ({
-  markDocumentPaid: async (id: string, opts: unknown) => {
-    h.paid.push({ id, opts });
-    return { updated: true };
+vi.mock("@/lib/record-payment", () => ({
+  recordPayment: async (opts: { documentId: string }) => {
+    h.paid.push({ id: opts.documentId, opts });
+    return { ok: true, updated: true, receipt: "sent" };
   },
 }));
 

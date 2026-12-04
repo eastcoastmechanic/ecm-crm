@@ -20,6 +20,11 @@ export type InvoiceEmailInput = {
   portalUrl: string;
   /** Absolute URL of the logo for the email header. */
   logoUrl: string;
+  /**
+   * Set only on the automatic PAID receipt (lib/payment-receipt.ts). A re-send of
+   * a paid invoice from the document page leaves this off and stays a copy, not a second receipt.
+   */
+  receipt?: { methodLabel: string; paidOn: string | null; reference: string | null } | null;
 };
 
 const longDate = { year: "numeric", month: "long", day: "numeric" } as const;
@@ -38,8 +43,19 @@ function firstName(name: string): string {
   return first || "there";
 }
 
-export function invoiceEmailSubject(input: Pick<InvoiceEmailInput, "docNumber" | "view" | "dueDate">): string {
+function receiptLines(
+  receipt: NonNullable<InvoiceEmailInput["receipt"]>,
+  totalCents: number
+): string[] {
+  const lines = [`Paid by ${receipt.methodLabel}${receipt.paidOn ? ` on ${receipt.paidOn}` : ""}.`];
+  if (receipt.reference) lines.push(`Reference: ${receipt.reference}`);
+  lines.push(`Amount: ${formatCents(totalCents)}`);
+  return lines;
+}
+
+export function invoiceEmailSubject(input: Pick<InvoiceEmailInput, "docNumber" | "view" | "dueDate" | "receipt">): string {
   const num = input.docNumber ? `Invoice ${input.docNumber}` : "Your invoice";
+  if (input.receipt) return `Receipt: ${input.docNumber ? `Invoice ${input.docNumber}` : "Invoice"} paid — ${COMPANY_NAME}`;
   if (input.view.paid) return `${num} from ${COMPANY_NAME}: paid, thank you`;
   const due = input.dueDate ? `, due ${formatEtDate(input.dueDate, longDate)}` : "";
   return `${num} from ${COMPANY_NAME}: ${formatCents(input.view.balanceDueCents)}${due}`;
@@ -56,7 +72,13 @@ export function invoiceEmailText(input: InvoiceEmailInput): string {
   const num = input.docNumber ?? "";
   const lines: string[] = [`Hi ${firstName(input.customerName)},`, ""];
   if (view.paid) {
-    lines.push(`Here is a copy of invoice ${num}, paid in full. Thank you. The PDF is attached for your records.`);
+    if (input.receipt) {
+      lines.push(`This is your receipt for invoice ${num}, paid in full. Thank you.`);
+      lines.push(...receiptLines(input.receipt, view.totalCents));
+      lines.push("The PDF is attached for your records.");
+    } else {
+      lines.push(`Here is a copy of invoice ${num}, paid in full. Thank you. The PDF is attached for your records.`);
+    }
   } else {
     lines.push(`Here is invoice ${num}${input.serviceAddress ? ` for the work at ${input.serviceAddress}` : ""}.`);
     lines.push("");
@@ -124,7 +146,11 @@ export function invoiceEmailHtml(input: InvoiceEmailInput): string {
     ? `<td style="background:${C.greenL};border-radius:8px;padding:20px 24px;">
         <div style="font-size:12px;letter-spacing:1.5px;font-weight:700;color:${C.green};">PAID IN FULL</div>
         <div style="font-size:32px;font-weight:700;color:${C.green};margin-top:4px;">${e(formatCents(view.totalCents))}</div>
-        <div style="font-size:14px;color:${C.g700};margin-top:6px;">Thank you. This copy is for your records.</div>
+        <div style="font-size:14px;color:${C.g700};margin-top:6px;">${
+          input.receipt
+            ? e(receiptLines(input.receipt, view.totalCents).join(" "))
+            : "Thank you. This copy is for your records."
+        }</div>
       </td>`
     : `<td style="background:${C.off};border-radius:8px;padding:20px 24px;border-left:4px solid ${C.accent};">
         <div style="font-size:12px;letter-spacing:1.5px;font-weight:700;color:${C.g500};">AMOUNT DUE${
@@ -156,7 +182,9 @@ export function invoiceEmailHtml(input: InvoiceEmailInput): string {
     : "";
 
   const intro = view.paid
-    ? `Here is a copy of invoice <strong>${num}</strong>, paid in full. Thank you for your business.`
+    ? input.receipt
+      ? `This is your receipt for invoice <strong>${num}</strong>, paid in full. Thank you for your business.`
+      : `Here is a copy of invoice <strong>${num}</strong>, paid in full. Thank you for your business.`
     : `Here is invoice <strong>${num}</strong>${input.serviceAddress ? ` for the work at ${e(input.serviceAddress)}` : ""}. You can pay it online in a minute with the button below.`;
 
   return `<!doctype html>

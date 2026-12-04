@@ -3,8 +3,9 @@ import { flagReferralRewardIfEligible } from "@/lib/referral";
 import { noteJobStep } from "@/lib/planner-connector";
 import { syncDocumentToGraph } from "@/lib/graph-connector";
 import { notifyOwnerOfEvent } from "@/lib/notify-owner";
+import type { PaymentSource } from "@/lib/payment-source";
 
-export type PaymentSource = "stripe" | "square" | "manual" | "cash_check";
+export type { PaymentSource };
 
 /**
  * The one place a document becomes "paid". Used by the Stripe webhook, the
