@@ -16,6 +16,9 @@ import { renderContractPdf } from "@/lib/contract-pdf";
 import { sendPmReportToCustomer } from "@/lib/pm/send";
 import { resend, RESEND_FROM_EMAIL, RESEND_REPLY_TO } from "@/lib/resend";
 import { markDocumentPaid } from "@/lib/document-paid";
+import { recordPayment } from "@/lib/record-payment";
+import { isPaymentSource, type PaymentSource } from "@/lib/payment-source";
+import { parseEtLocal } from "@/lib/tz";
 import { noteJobStep } from "@/lib/planner-connector";
 import { requireOffice } from "@/lib/require-role";
 import { documentTotal, officeTierUpdate, tierTotals } from "@/lib/estimate-tier";
@@ -269,8 +272,14 @@ export async function updateDocument(_prev: UpdateDocumentState, formData: FormD
   }
 
   if (status === "paid") {
-    const paid = await markDocumentPaid(id, { source: "manual" });
-    if (paid.error) return { error: paid.error };
+    if (existing.type === "invoice") {
+      const paid = await recordPayment({ documentId: id, method: "manual" });
+      if (paid.duplicate) return { error: "This invoice is already paid by a different payment." };
+      if (!paid.ok) return { error: paid.error ?? "Couldn't mark this invoice paid." };
+    } else {
+      const paid = await markDocumentPaid(id, { source: "manual" });
+      if (paid.error) return { error: paid.error };
+    }
   }
 
   revalidatePath(`/documents/${id}`);
@@ -532,6 +541,118 @@ export async function getDepositPaymentLink(
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : "Could not create the deposit link" };
   }
+}
+
+const RECORD_METHODS = ["check", "rho", "cash_check"] as const;
+
+function paymentFormError(result: Awaited<ReturnType<typeof recordPayment>>): FormState {
+  if (result.mismatch) return { error: result.error ?? "That amount doesn't match the invoice." };
+  if (result.duplicate) return { error: "This invoice is already paid by a different payment." };
+  if (!result.ok) return { error: result.error ?? "Couldn't record the payment." };
+  if (result.receipt === "skipped_no_email") {
+    return { error: "Payment saved. This customer has no email on file, so no receipt went out. Add one, then send the receipt." };
+  }
+  return { saved: true };
+}
+
+/** Office-only: record a check, Rho, or cash payment and email the PAID receipt. */
+export async function recordInvoicePayment(_prev: FormState, formData: FormData): Promise<FormState> {
+  if (await notOffice()) return { error: "Only the office or owner can record a payment." };
+  const id = String(formData.get("id") ?? "");
+  if (!id) return { error: "Missing invoice. Refresh and try again." };
+
+  const methodRaw = String(formData.get("method") ?? "");
+  if (!RECORD_METHODS.includes(methodRaw as (typeof RECORD_METHODS)[number])) {
+    return { error: "Pick check, Rho, or cash." };
+  }
+  const method = methodRaw as PaymentSource;
+  const reference = String(formData.get("reference") ?? "").trim();
+  if ((method === "check" || method === "rho") && !reference) {
+    return { error: method === "check" ? "Enter the check number." : "Enter the Rho reference." };
+  }
+
+  const date = String(formData.get("paid_on") ?? "").trim();
+  const paidAt = /^\d{4}-\d{2}-\d{2}$/.test(date) ? parseEtLocal(`${date}T12:00`) : null;
+  if (!paidAt) return { error: "Enter the date the payment was received." };
+
+  const amount = Number(String(formData.get("amount") ?? "").trim().replace(/[$,]/g, ""));
+  if (!Number.isFinite(amount) || amount <= 0) return { error: "Enter the amount that was paid." };
+
+  const result = await recordPayment({
+    documentId: id,
+    method,
+    amountCents: Math.round(amount * 100),
+    paidAt: paidAt.toISOString(),
+    reference: reference || null,
+  });
+  const state = paymentFormError(result);
+  if (state?.saved || result.updated || result.receipt === "skipped_no_email") {
+    revalidatePath(`/documents/${id}`);
+    revalidatePath("/documents");
+  }
+  return state;
+}
+
+/** Office-only: email the PAID receipt when the payment is already recorded and the email never went out. */
+export async function sendInvoiceReceipt(_prev: FormState, formData: FormData): Promise<FormState> {
+  if (await notOffice()) return { error: "Only the office or owner can send a receipt." };
+  const id = String(formData.get("id") ?? "");
+  if (!id) return { error: "Missing invoice. Refresh and try again." };
+
+  const { data, error } = await supabase
+    .from("documents")
+    .select("type, status, paid_at, payment_source, payment_reference, receipt_sent_at")
+    .eq("id", id)
+    .maybeSingle();
+  if (error) {
+    if (/receipt_sent_at|payment_reference/.test(error.message)) {
+      return { error: "Run the payment migration (0090) in Supabase, then try again." };
+    }
+    return { error: "Couldn't load this invoice. Refresh and try again." };
+  }
+  if (!data || data.type !== "invoice") return { error: "Receipts are only sent for invoices." };
+  if (data.status !== "paid" && !data.paid_at) return { error: "Record the payment first." };
+  if (data.receipt_sent_at) return { error: "The receipt was already emailed." };
+
+  const source = String(data.payment_source ?? "");
+  const method: PaymentSource = isPaymentSource(source) ? source : "manual";
+  const result = await recordPayment({
+    documentId: id,
+    method,
+    reference: data.payment_reference,
+    paidAt: data.paid_at,
+  });
+  const state = paymentFormError(result);
+  revalidatePath(`/documents/${id}`);
+  revalidatePath("/documents");
+  return state;
+}
+
+/** Office-only: pause or resume past-due reminder emails for one invoice. */
+export async function setInvoiceRemindersPaused(_prev: FormState, formData: FormData): Promise<FormState> {
+  if (await notOffice()) return { error: "Only the office or owner can change reminders." };
+  const id = String(formData.get("id") ?? "");
+  if (!id) return { error: "Missing invoice. Refresh and try again." };
+  const paused = String(formData.get("paused") ?? "") === "on";
+
+  const { data: doc } = await supabase.from("documents").select("id, type").eq("id", id).maybeSingle();
+  if (!doc || doc.type !== "invoice") return { error: "Reminders can only be paused on an invoice." };
+
+  const { error } = await supabase
+    .from("documents")
+    .update({
+      reminders_paused: paused,
+      reminders_paused_at: paused ? new Date().toISOString() : null,
+    })
+    .eq("id", id);
+  if (error) {
+    if (/reminders_paused/.test(error.message)) {
+      return { error: "Run the payment migration (0090) in Supabase, then try again." };
+    }
+    return { error: "Couldn't update reminders. Try again." };
+  }
+  revalidatePath(`/documents/${id}`);
+  return { saved: true };
 }
 
 const DEPOSIT_METHODS = ["card", "square", "check", "cash", "other"];

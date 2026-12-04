@@ -7,7 +7,7 @@ import {
   listSquarePayments,
   type SquareInvoice,
 } from "@/lib/square";
-import { markDocumentPaid } from "@/lib/document-paid";
+import { recordPayment } from "@/lib/record-payment";
 import { invoiceTotals, paidAtFromInvoice, squareCustomerName } from "@/lib/square-history-map";
 import { fetchAllRows } from "@/lib/fetch-all";
 
@@ -208,7 +208,7 @@ export async function syncSquarePayments(): Promise<SquareSyncResult> {
   const invoiceRows: Record<string, unknown>[] = [];
   const documentLinks: Array<{ id: string; square_invoice_id: string }> = [];
   const draftToSent: string[] = [];
-  const documentPaid: Array<{ id: string; paid_at: string }> = [];
+  const documentPaid: Array<{ id: string; paid_at: string; squareInvoiceId: string; amountCents: number | null; docNumber: string | null }> = [];
   const needsReview: string[] = [];
   // Payment's own time (latest completed payment on the invoice's order).
   const completedPaymentAtByOrderId = new Map<string, string>();
@@ -276,7 +276,13 @@ export async function syncSquarePayments(): Promise<SquareSyncResult> {
         const when = paidAt ?? now;
         matchedDoc.status = "paid";
         matchedDoc.paid_at = when;
-        documentPaid.push({ id: matchedDoc.id, paid_at: when });
+        documentPaid.push({
+          id: matchedDoc.id,
+          paid_at: when,
+          squareInvoiceId: invoice.id,
+          amountCents: totals.paid > 0 ? totals.paid : null,
+          docNumber: matchedDoc.doc_number,
+        });
       }
     } else if (REVERSED_SQUARE_STATUSES.has(invoice.status)) {
       if (matchedDoc.status === "paid") {
@@ -368,8 +374,20 @@ export async function syncSquarePayments(): Promise<SquareSyncResult> {
     if (!error) documentsUpdated += 1;
   }
   for (const paid of documentPaid) {
-    const result = await markDocumentPaid(paid.id, { source: "square", paidAt: paid.paid_at });
+    const result = await recordPayment({
+      documentId: paid.id,
+      method: "square",
+      paidAt: paid.paid_at,
+      reference: `square-invoice:${paid.squareInvoiceId}`,
+      squareInvoiceId: paid.squareInvoiceId,
+      amountCents: paid.amountCents,
+    });
     if (result.updated) documentsUpdated += 1;
+    if (result.mismatch) {
+      needsReview.push(`${paid.docNumber ?? paid.id}: Square amount doesn't match the invoice`);
+    } else if (result.duplicate) {
+      needsReview.push(`${paid.docNumber ?? paid.id}: Square payment looks like a second payment`);
+    }
   }
 
   return {

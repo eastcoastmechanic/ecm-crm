@@ -2,7 +2,8 @@ import { NextResponse } from "next/server";
 import Stripe from "stripe";
 import { stripe } from "@/lib/stripe";
 import { supabase } from "@/lib/supabase";
-import { markDocumentPaid } from "@/lib/document-paid";
+import { recordPayment } from "@/lib/record-payment";
+import { matchCrmInvoice, safeDocNumber, type DocRef } from "@/lib/payment-match";
 import { centsToMoney, notifyOwnerOfMoney } from "@/lib/notify-owner";
 import { DEPOSIT_KIND, REPLACE_STRIPE_CUSTOMER } from "@/lib/invoice-checkout";
 import { recordOnlineDeposit } from "@/lib/online-deposit";
@@ -50,8 +51,15 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: message }, { status: 400 });
   }
 
-  if (event.type === "checkout.session.completed" || event.type === "checkout.session.async_payment_succeeded") {
+  const type = event.type as string;
+  if (type === "checkout.session.completed" || type === "checkout.session.async_payment_succeeded") {
     const failed = await handleCheckoutPaid(event.data.object as Stripe.Checkout.Session);
+    if (failed) return NextResponse.json({ error: failed }, { status: 500 });
+  } else if (type === "invoice.paid" || type === "invoice.payment_succeeded") {
+    const failed = await handleInvoicePaid(event.data.object as HostedInvoice);
+    if (failed) return NextResponse.json({ error: failed }, { status: 500 });
+  } else if (type === "payment_intent.succeeded") {
+    const failed = await handlePaymentIntentSucceeded(event.data.object as HostedIntent);
     if (failed) return NextResponse.json({ error: failed }, { status: 500 });
   } else if (event.type === "charge.refunded") {
     await handleRefund(event.data.object as Stripe.Charge);
@@ -110,10 +118,21 @@ async function handleCheckoutPaid(session: Stripe.Checkout.Session): Promise<str
         path: `/documents/${documentId}`,
       });
     } else {
-      const result = await markDocumentPaid(documentId, {
-        source: "stripe",
+      const result = await recordPayment({
+        documentId,
+        method: "stripe",
         stripePaymentIntentId: paymentIntentId,
+        reference: paymentIntentId,
+        amountCents: paidCents,
       });
+      if (result.mismatch) {
+        await notifyOwnerOfMoney({
+          title: `Stripe payment does not match the invoice (${docLabel(doc as DocRow, documentId)})`,
+          body: `The customer paid ${centsToMoney(paidCents)} but the invoice total changed before it was recorded. The invoice was NOT marked paid. Check it in the CRM and in Stripe (payment ${paymentIntentId ?? session.id}).`,
+          path: `/documents/${documentId}`,
+        });
+        return null;
+      }
       if (result.error) return result.error;
       if (!result.updated) await checkSecondPayment(documentId, paymentIntentId, paidCents);
     }
@@ -123,16 +142,161 @@ async function handleCheckoutPaid(session: Stripe.Checkout.Session): Promise<str
 }
 
 /**
- * markDocumentPaid changed nothing, so the document was already paid. A replay
+ * recordPayment changed nothing, so the document was already paid. A replay
  * of the same payment is fine. A different payment (or one on a document paid
- * by cash, check or Square) means the customer may have paid twice.
+ * by cash, check, Rho or Square) means the customer may have paid twice.
  */
 const PAID_BY: Record<string, string> = {
   stripe: "an earlier Stripe payment",
   square: "Square",
   manual: "hand in the CRM",
   cash_check: "cash or check",
+  check: "check",
+  rho: "Rho",
 };
+
+type HostedInvoice = {
+  id?: string;
+  number?: string | null;
+  metadata?: Stripe.Metadata | null;
+  amount_paid?: number | null;
+  payment_intent?: string | { id: string } | null;
+  status_transitions?: { paid_at?: number | null } | null;
+};
+
+type HostedIntent = {
+  id: string;
+  amount?: number | null;
+  amount_received?: number | null;
+  created?: number | null;
+  metadata?: Stripe.Metadata | null;
+  invoice?: string | { id: string } | null;
+};
+
+function positiveCents(value: number | null | undefined): number | null {
+  return value != null && value > 0 ? value : null;
+}
+
+/** Stripe says an invoice was paid outside the CRM checkout button. Match it, then record it. */
+async function handleInvoicePaid(invoice: HostedInvoice): Promise<string | null> {
+  const paymentIntentId = idOf(invoice.payment_intent);
+  const paidAt = invoice.status_transitions?.paid_at
+    ? new Date(invoice.status_transitions.paid_at * 1000).toISOString()
+    : null;
+  return recordMatchedStripePayment({
+    documentId: invoice.metadata?.document_id ?? invoice.metadata?.crm_document_id ?? null,
+    number: invoice.number ?? null,
+    amountCents: positiveCents(invoice.amount_paid),
+    paymentIntentId,
+    paidAt,
+    reference: paymentIntentId ?? (invoice.id ? `stripe-invoice:${invoice.id}` : null),
+    stripeId: invoice.id ?? paymentIntentId ?? "unknown",
+  });
+}
+
+/**
+ * payment_intent.succeeded covers a hosted-invoice payment and a retry of the
+ * CRM checkout payment. Deposits and plan renewals are not invoices. The same
+ * payment intent id makes a second event a replay, not a second receipt.
+ */
+async function handlePaymentIntentSucceeded(intent: HostedIntent): Promise<string | null> {
+  if (intent.metadata?.kind === DEPOSIT_KIND) return null;
+  if (intent.metadata?.service_contract_id && !intent.metadata.document_id) return null;
+  const amountCents = positiveCents(intent.amount_received ?? intent.amount);
+  const paidAt = intent.created ? new Date(intent.created * 1000).toISOString() : null;
+  if (intent.metadata?.document_id) {
+    return recordMatchedStripePayment({
+      documentId: intent.metadata.document_id,
+      number: null,
+      amountCents,
+      paymentIntentId: intent.id,
+      paidAt,
+      reference: intent.id,
+      stripeId: intent.id,
+    });
+  }
+  const invoiceId = idOf(intent.invoice);
+  if (!invoiceId) return null;
+  try {
+    const invoice = await stripe.invoices.retrieve(invoiceId);
+    return handleInvoicePaid(invoice as HostedInvoice);
+  } catch (err) {
+    return err instanceof Error ? err.message : "Could not read the Stripe invoice";
+  }
+}
+
+async function findStripeInvoice(opts: { documentId?: string | null; number?: string | null }) {
+  const explicit = opts.documentId?.trim() || null;
+  if (explicit) {
+    const { data, error } = await supabase
+      .from("documents")
+      .select("id, doc_number, type")
+      .eq("id", explicit)
+      .maybeSingle();
+    if (error) return { error: error.message as string };
+    const row = data as (DocRef & { type?: string | null }) | null;
+    const documentById = row?.type === "invoice" ? { id: row.id, doc_number: row.doc_number } : null;
+    return { match: matchCrmInvoice({ documentId: explicit, documentById }) };
+  }
+
+  const number = safeDocNumber(opts.number);
+  let documentsByNumber: DocRef[] = [];
+  if (number) {
+    const { data, error } = await supabase
+      .from("documents")
+      .select("id, doc_number")
+      .eq("type", "invoice")
+      .ilike("doc_number", number);
+    if (error) return { error: error.message as string };
+    documentsByNumber = (data ?? []) as DocRef[];
+  }
+  return { match: matchCrmInvoice({ numbers: [opts.number], documentsByNumber }) };
+}
+
+async function recordMatchedStripePayment(opts: {
+  documentId: string | null;
+  number: string | null;
+  amountCents: number | null;
+  paymentIntentId: string | null;
+  paidAt: string | null;
+  reference: string | null;
+  stripeId: string;
+}): Promise<string | null> {
+  const found = await findStripeInvoice({ documentId: opts.documentId, number: opts.number });
+  if ("error" in found && found.error) return found.error;
+  const match = found.match;
+  if (!match || match.status !== "matched") {
+    const why = match?.status === "ambiguous" ? "matches more than one CRM invoice" : "could not be matched to a CRM invoice";
+    await notifyOwnerOfMoney({
+      title: `Stripe payment ${why}`,
+      body: `Stripe ${opts.stripeId}${opts.number ? ` (invoice number ${opts.number})` : ""} for ${centsToMoney(opts.amountCents)} ${why}. Nothing was marked paid. Match it in the CRM with Record payment if it belongs on an invoice.`,
+    });
+    return null;
+  }
+
+  const result = await recordPayment({
+    documentId: match.documentId,
+    method: "stripe",
+    amountCents: opts.amountCents,
+    paidAt: opts.paidAt,
+    reference: opts.reference,
+    stripePaymentIntentId: opts.paymentIntentId,
+  });
+  if (result.mismatch) {
+    await notifyOwnerOfMoney({
+      title: "Stripe payment does not match the invoice",
+      body: `Stripe took ${centsToMoney(opts.amountCents)} (${opts.stripeId}) but it does not match the invoice total. The invoice was NOT marked paid.`,
+      path: `/documents/${match.documentId}`,
+    });
+    return null;
+  }
+  if (result.duplicate) {
+    await checkSecondPayment(match.documentId, opts.paymentIntentId, opts.amountCents ?? 0);
+    return null;
+  }
+  if (result.error) return result.error;
+  return null;
+}
 
 async function checkSecondPayment(documentId: string, paymentIntentId: string | null, paidCents: number) {
   const { data: doc, error } = await supabase

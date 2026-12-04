@@ -25,8 +25,12 @@ const h = vi.hoisted(() => ({
   customerRows: [{ id: "c1" }] as unknown[],
   customerError: null as { message: string } | null,
   contractError: null as { message: string } | null,
-  paidResult: { updated: true } as { updated: boolean; error?: string },
-  markPaid: vi.fn(),
+  paidResult: { ok: true, updated: true, receipt: "sent" } as { ok: boolean; updated: boolean; receipt: string; error?: string; mismatch?: boolean; duplicate?: boolean },
+  record: vi.fn(),
+  byId: null as Record<string, unknown> | null,
+  byNumber: [] as Record<string, unknown>[],
+  lookupError: null as { message: string } | null,
+  hostedInvoice: null as Record<string, unknown> | null,
   recordDeposit: vi.fn(),
   depositResult: { status: "recorded", recordedCents: 300000 } as Record<string, unknown>,
   notify: vi.fn(),
@@ -43,12 +47,13 @@ vi.mock("@/lib/stripe", () => ({
       },
     },
     paymentIntents: { retrieve: (...a: unknown[]) => h.retrieve(...a) },
+    invoices: { retrieve: () => Promise.resolve(h.hostedInvoice) },
   },
 }));
 
-vi.mock("@/lib/document-paid", () => ({
-  markDocumentPaid: (...args: unknown[]) => {
-    h.markPaid(...args);
+vi.mock("@/lib/record-payment", () => ({
+  recordPayment: (...args: unknown[]) => {
+    h.record(...args);
     return Promise.resolve(h.paidResult);
   },
 }));
@@ -73,6 +78,10 @@ function resultFor(call: Call): Result {
   if (call.table === "documents" && call.op === "select") {
     if (eq("stripe_payment_intent_id")) return { data: h.piDocs, error: null };
     if (call.cols.includes("stripe_payment_intent_id")) return { data: h.paidDoc, error: h.recheckError };
+    if (call.cols === "id, doc_number, type" || call.cols === "id, doc_number") {
+      const byNumber = call.filters.some((f) => f[0] === "ilike");
+      return { data: byNumber ? h.byNumber : h.byId, error: h.lookupError };
+    }
     if (call.cols.startsWith("id,")) return { data: h.docById, error: null };
     return { data: h.doc, error: h.docError };
   }
@@ -103,7 +112,7 @@ vi.mock("@/lib/supabase", () => ({
         maybeSingle: done,
         then: (res: (v: Result) => unknown, rej: (e: unknown) => unknown) => done().then(res, rej),
       };
-      for (const m of ["eq", "in", "is", "not", "or", "limit"]) {
+      for (const m of ["eq", "in", "is", "not", "or", "limit", "ilike"]) {
         b[m] = (...args: unknown[]) => {
           call.filters.push([m, ...args]);
           return b;
@@ -159,8 +168,12 @@ beforeEach(() => {
   h.customerRows = [{ id: "c1" }];
   h.customerError = null;
   h.contractError = null;
-  h.paidResult = { updated: true };
-  h.markPaid.mockClear();
+  h.paidResult = { ok: true, updated: true, receipt: "sent" };
+  h.byId = null;
+  h.byNumber = [];
+  h.lookupError = null;
+  h.hostedInvoice = null;
+  h.record.mockClear();
   h.recordDeposit.mockClear();
   h.depositResult = { status: "recorded", recordedCents: 300000 };
   h.notify.mockClear();
@@ -183,45 +196,51 @@ describe("stripe webhook", () => {
     h.constructError = new Error("bad sig");
     const res = await POST(req());
     expect(res.status).toBe(400);
-    expect(h.markPaid).not.toHaveBeenCalled();
+    expect(h.record).not.toHaveBeenCalled();
   });
 
   it("marks paid when paid and amount matches, with no alert of its own", async () => {
     session();
     const res = await POST(req());
     expect(res.status).toBe(200);
-    expect(h.markPaid).toHaveBeenCalledWith("doc1", { source: "stripe", stripePaymentIntentId: "pi_1" });
+    expect(h.record).toHaveBeenCalledWith({
+      documentId: "doc1",
+      method: "stripe",
+      stripePaymentIntentId: "pi_1",
+      reference: "pi_1",
+      amountCents: 100000,
+    });
     expect(h.notify).not.toHaveBeenCalled();
   });
 
   it("ignores an unpaid (delayed payment) session", async () => {
     session({ payment_status: "unpaid" });
     await POST(req());
-    expect(h.markPaid).not.toHaveBeenCalled();
+    expect(h.record).not.toHaveBeenCalled();
   });
 
   it("marks paid on async_payment_succeeded", async () => {
     session({}, "checkout.session.async_payment_succeeded");
     await POST(req());
-    expect(h.markPaid).toHaveBeenCalledTimes(1);
+    expect(h.record).toHaveBeenCalledTimes(1);
   });
 
   it("allows a one cent rounding difference", async () => {
     h.doc = { doc_number: "INV-1", total: 999.995 };
     session({ amount_total: 100000 });
     await POST(req());
-    expect(h.markPaid).toHaveBeenCalled();
+    expect(h.record).toHaveBeenCalled();
   });
 
   it("returns 500 so Stripe retries when the document read fails", async () => {
     h.docError = { message: "db down" };
     session();
     expect((await POST(req())).status).toBe(500);
-    expect(h.markPaid).not.toHaveBeenCalled();
+    expect(h.record).not.toHaveBeenCalled();
   });
 
   it("returns 500 when marking paid fails", async () => {
-    h.paidResult = { updated: false, error: "boom" };
+    h.paidResult = { ok: false, updated: false, receipt: "failed", error: "boom" };
     session();
     expect((await POST(req())).status).toBe(500);
   });
@@ -229,7 +248,13 @@ describe("stripe webhook", () => {
   it("accepts an expanded payment_intent object", async () => {
     session({ payment_intent: { id: "pi_obj" } });
     await POST(req());
-    expect(h.markPaid).toHaveBeenCalledWith("doc1", { source: "stripe", stripePaymentIntentId: "pi_obj" });
+    expect(h.record).toHaveBeenCalledWith({
+      documentId: "doc1",
+      method: "stripe",
+      stripePaymentIntentId: "pi_obj",
+      reference: "pi_obj",
+      amountCents: 100000,
+    });
   });
 
   describe("amount mismatch", () => {
@@ -237,7 +262,7 @@ describe("stripe webhook", () => {
       session({ amount_total: 50000 });
       const res = await POST(req());
       expect(res.status).toBe(200);
-      expect(h.markPaid).not.toHaveBeenCalled();
+      expect(h.record).not.toHaveBeenCalled();
       const alert = lastAlert();
       expect(alert?.title).toMatch(/does not match/);
       expect(alert?.title).toContain("INV-1");
@@ -250,14 +275,14 @@ describe("stripe webhook", () => {
 
   describe("payment on an already-paid document", () => {
     it("a replay of the same payment is a clean 200 with no alert", async () => {
-      h.paidResult = { updated: false };
+      h.paidResult = { ok: true, updated: false, receipt: "already_sent" };
       session();
       expect((await POST(req())).status).toBe(200);
       expect(h.notify).not.toHaveBeenCalled();
     });
 
     it("a different Stripe payment alerts possible double payment", async () => {
-      h.paidResult = { updated: false };
+      h.paidResult = { ok: true, updated: false, receipt: "already_sent" };
       h.paidDoc = { ...h.paidDoc, stripe_payment_intent_id: "pi_old" };
       session({ payment_intent: "pi_new" });
       expect((await POST(req())).status).toBe(200);
@@ -270,7 +295,7 @@ describe("stripe webhook", () => {
     });
 
     it("a Stripe payment on a document marked paid by cash or check alerts too", async () => {
-      h.paidResult = { updated: false };
+      h.paidResult = { ok: true, updated: false, receipt: "already_sent" };
       h.paidDoc = { ...h.paidDoc, stripe_payment_intent_id: null, payment_source: "cash_check" };
       session();
       await POST(req());
@@ -278,7 +303,7 @@ describe("stripe webhook", () => {
     });
 
     it("alerts anyway when the re-read fails (better a false alarm than a missed double charge)", async () => {
-      h.paidResult = { updated: false };
+      h.paidResult = { ok: true, updated: false, receipt: "already_sent" };
       h.recheckError = { message: "db down" };
       session();
       expect((await POST(req())).status).toBe(200);
@@ -286,7 +311,7 @@ describe("stripe webhook", () => {
     });
 
     it("no alert when the document turns out not to be paid", async () => {
-      h.paidResult = { updated: false };
+      h.paidResult = { ok: true, updated: false, receipt: "already_sent" };
       h.paidDoc = { ...h.paidDoc, status: "sent", stripe_payment_intent_id: null };
       session();
       await POST(req());
@@ -364,7 +389,7 @@ describe("stripe webhook", () => {
       expect(alert?.title).toBe("Stripe refund: $1000.00 (INV-1, Pat)");
       expect(alert?.body).toMatch(/Full refund/);
       expect(alert?.path).toBe("/documents/doc1");
-      expect(h.markPaid).not.toHaveBeenCalled();
+      expect(h.record).not.toHaveBeenCalled();
       expect(h.calls.filter((c) => c.op === "update")).toEqual([]);
     });
 
@@ -434,7 +459,7 @@ describe("stripe webhook", () => {
       deposit();
       expect((await POST(req())).status).toBe(200);
       expect(h.recordDeposit).toHaveBeenCalledWith({ documentId: "k1", paymentIntentId: "pi_1", paidCents: 300000, sessionId: "cs_1" });
-      expect(h.markPaid).not.toHaveBeenCalled();
+      expect(h.record).not.toHaveBeenCalled();
       // The Stripe customer is still saved for later renewals.
       expect(updates("customers")).toHaveLength(1);
     });
@@ -460,7 +485,7 @@ describe("stripe webhook", () => {
       expect((await POST(req())).status).toBe(200);
       h.depositResult = { status: "mismatch" };
       expect((await POST(req())).status).toBe(200);
-      expect(h.markPaid).not.toHaveBeenCalled();
+      expect(h.record).not.toHaveBeenCalled();
     });
 
     it("a refund of a deposit says the recorded deposit was not changed", async () => {
@@ -476,11 +501,111 @@ describe("stripe webhook", () => {
     });
   });
 
+  describe("hosted invoice payments", () => {
+    it("records invoice.paid when metadata names the CRM invoice", async () => {
+      h.byId = { id: "doc1", doc_number: "INV-1", type: "invoice" };
+      h.event = {
+        type: "invoice.paid",
+        data: {
+          object: {
+            id: "in_1",
+            number: "INV-1",
+            amount_paid: 100000,
+            payment_intent: "pi_9",
+            metadata: { document_id: "doc1" },
+            status_transitions: { paid_at: 1767225600 },
+          },
+        },
+      };
+      expect((await POST(req())).status).toBe(200);
+      expect(h.record).toHaveBeenCalledWith({
+        documentId: "doc1",
+        method: "stripe",
+        amountCents: 100000,
+        paidAt: new Date(1767225600 * 1000).toISOString(),
+        reference: "pi_9",
+        stripePaymentIntentId: "pi_9",
+      });
+      expect(h.notify).not.toHaveBeenCalled();
+    });
+
+    it("matches invoice.payment_succeeded by invoice number when there is no metadata id", async () => {
+      h.byNumber = [{ id: "doc2", doc_number: "INV-2" }];
+      h.event = {
+        type: "invoice.payment_succeeded",
+        data: { object: { id: "in_2", number: "INV-2", amount_paid: 25000, payment_intent: "pi_2", metadata: {} } },
+      };
+      expect((await POST(req())).status).toBe(200);
+      expect(h.record).toHaveBeenCalledWith(expect.objectContaining({ documentId: "doc2", reference: "pi_2", amountCents: 25000 }));
+    });
+
+    it("alerts and does not guess when the invoice number hits two CRM invoices", async () => {
+      h.byNumber = [
+        { id: "a", doc_number: "INV-2" },
+        { id: "b", doc_number: "INV-2" },
+      ];
+      h.event = {
+        type: "invoice.paid",
+        data: { object: { id: "in_2", number: "INV-2", amount_paid: 25000, metadata: {} } },
+      };
+      expect((await POST(req())).status).toBe(200);
+      expect(h.record).not.toHaveBeenCalled();
+      expect(lastAlert()?.title).toMatch(/more than one/);
+    });
+
+    it("alerts when metadata points at an invoice the CRM does not have", async () => {
+      h.byId = null;
+      h.event = {
+        type: "invoice.paid",
+        data: { object: { id: "in_x", number: "INV-9", amount_paid: 5000, metadata: { document_id: "missing" } } },
+      };
+      expect((await POST(req())).status).toBe(200);
+      expect(h.record).not.toHaveBeenCalled();
+      expect(lastAlert()?.title).toMatch(/could not be matched/);
+    });
+
+    it("records payment_intent.succeeded for a CRM invoice and ignores a deposit or a plan renewal", async () => {
+      h.byId = { id: "doc1", doc_number: "INV-1", type: "invoice" };
+      h.event = {
+        type: "payment_intent.succeeded",
+        data: { object: { id: "pi_3", amount_received: 100000, metadata: { document_id: "doc1" } } },
+      };
+      await POST(req());
+      expect(h.record).toHaveBeenCalledWith(expect.objectContaining({ documentId: "doc1", reference: "pi_3", method: "stripe" }));
+
+      h.record.mockClear();
+      h.event = {
+        type: "payment_intent.succeeded",
+        data: { object: { id: "pi_dep", amount_received: 300000, metadata: { document_id: "k1", kind: "deposit" } } },
+      };
+      await POST(req());
+      expect(h.record).not.toHaveBeenCalled();
+
+      h.event = {
+        type: "payment_intent.succeeded",
+        data: { object: { id: "pi_plan", amount_received: 20000, metadata: { service_contract_id: "sc1" } } },
+      };
+      await POST(req());
+      expect(h.record).not.toHaveBeenCalled();
+    });
+
+    it("loads the Stripe invoice when a payment intent only has an invoice id", async () => {
+      h.hostedInvoice = { id: "in_3", number: "INV-3", amount_paid: 4000, payment_intent: "pi_4", metadata: {} };
+      h.byNumber = [{ id: "doc3", doc_number: "INV-3" }];
+      h.event = {
+        type: "payment_intent.succeeded",
+        data: { object: { id: "pi_4", amount_received: 4000, invoice: "in_3", metadata: {} } },
+      };
+      expect((await POST(req())).status).toBe(200);
+      expect(h.record).toHaveBeenCalledWith(expect.objectContaining({ documentId: "doc3", reference: "pi_4" }));
+    });
+  });
+
   it("answers 200 and does nothing for other event types", async () => {
     h.event = { type: "invoice.created", data: { object: {} } };
     const res = await POST(req());
     expect(res.status).toBe(200);
-    expect(h.markPaid).not.toHaveBeenCalled();
+    expect(h.record).not.toHaveBeenCalled();
     expect(h.notify).not.toHaveBeenCalled();
   });
 });
