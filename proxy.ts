@@ -26,6 +26,7 @@ export const INTERNAL_PATH_PREFIXES = [
   "/analytics",
   "/hours",
   "/dispatch",
+  "/employee-day",
   "/mass-save",
   "/conversations",
   "/payments",

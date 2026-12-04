@@ -173,9 +173,14 @@ export default async function DispatchPage({
             Tap a job to change the tech or time. Customers get a new schedule notice when the time changes.
           </p>
         </div>
-        <Link href="/jobs" className={buttonSecondaryClass}>
-          Optimize route (Jobs page)
-        </Link>
+        <div className="flex flex-wrap gap-2">
+          <Link href={`/employee-day?date=${picked}`} className={buttonSecondaryClass}>
+            Employee day
+          </Link>
+          <Link href="/jobs" className={buttonSecondaryClass}>
+            Optimize route (Jobs page)
+          </Link>
+        </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-2">

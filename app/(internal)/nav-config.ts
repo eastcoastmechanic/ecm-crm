@@ -44,6 +44,7 @@ export const navEntries: NavEntry[] = [
     items: [
       { href: "/jobs", label: "Jobs" },
       { href: "/dispatch", label: "Dispatch" },
+      { href: "/employee-day", label: "Employee Day" },
       { href: "/pm", label: "Maintenance" },
       { href: "/diagnostics", label: "Diagnostics" },
       { href: "/log", label: "Log" },
