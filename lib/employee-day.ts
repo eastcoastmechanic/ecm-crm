@@ -64,7 +64,8 @@ const PAYMENT_PHRASE = /\b(balance due|amount due|payment terms|total due)\b/i;
 export function stripMoney(text: string): string {
   const kept: string[] = [];
   for (const line of text.split(/\r?\n/)) {
-    for (const part of line.split(/(?<=\.)\s+/)) {
+    // A numbered step ("1. Confirm") is not the end of a sentence.
+    for (const part of line.split(/(?<=(?<!\d)\.)\s+/)) {
       if (PAYMENT_START.test(part) || PAYMENT_PHRASE.test(part)) continue;
       kept.push(part);
     }
@@ -96,19 +97,24 @@ export function scopeFromLineItems(lineItems: unknown): string | null {
   return clean || null;
 }
 
-const NAME_KEYS = ["name", "description", "label", "title", "item"] as const;
+const NAME_KEYS = ["name", "description", "label", "title", "item", "price_book_item_name"] as const;
+
+function lineRows(lineItems: unknown): unknown[] {
+  if (Array.isArray(lineItems)) return lineItems;
+  if (!lineItems || typeof lineItems !== "object") return [];
+  const rec = lineItems as { items?: unknown; line_items?: unknown };
+  if (Array.isArray(rec.items)) return rec.items;
+  if (Array.isArray(rec.line_items)) return rec.line_items;
+  return [];
+}
 
 /** Names of materials and equipment on a document. Prices on those rows are ignored. */
 export function lineItemNames(lineItems: unknown): string[] {
-  const rows = Array.isArray(lineItems)
-    ? lineItems
-    : lineItems && typeof lineItems === "object" && Array.isArray((lineItems as { line_items?: unknown }).line_items)
-      ? ((lineItems as { line_items: unknown[] }).line_items)
-      : [];
   const names: string[] = [];
-  for (const row of rows) {
+  for (const row of lineRows(lineItems)) {
     if (!row || typeof row !== "object") continue;
     const rec = row as Record<string, unknown>;
+    if (typeof rec.category === "string" && rec.category.trim().toLowerCase() === "labor") continue;
     for (const key of NAME_KEYS) {
       const value = rec[key];
       if (typeof value === "string" && value.trim()) {
@@ -367,10 +373,16 @@ export function buildStop(job: DayJob, template: DayTemplate, position: number):
       item("check", "Materials named on the job", `Bring or confirm these, with no prices: ${names.join("; ")}.`)
     );
   }
-  items.push(...template.items);
+  items.push(
+    ...template.items.map((row) => ({
+      ...row,
+      label: stripMoney(row.label),
+      prompt: stripMoney(row.prompt),
+    }))
+  );
 
   const when = job.scheduledAt ? formatEtTime(job.scheduledAt) : "Time not set";
-  return {
+  return stripStopForEmployee({
     jobId: job.id,
     position,
     timeLabel: when,
@@ -379,11 +391,36 @@ export function buildStop(job: DayJob, template: DayTemplate, position: number):
     customerName: job.customerName?.trim() || "Customer not set",
     customerPhone: job.customerPhone?.trim() || null,
     work,
-    steps: template.steps,
+    steps: template.steps.map((step) => stripMoney(step)),
     items,
     templateSlug: template.slug,
     templateName: template.name,
+  });
+}
+
+/** A stop safe to show a tech: procedure text is stripped again, in case a saved procedure has a price. */
+export function stripStopForEmployee(stop: BuiltStop): BuiltStop {
+  return {
+    ...stop,
+    work: stripMoney(stop.work),
+    steps: stop.steps.map((step) => stripMoney(step)).filter(Boolean),
+    items: stop.items
+      .map((row) => ({ ...row, label: stripMoney(row.label), prompt: stripMoney(row.prompt) }))
+      .filter((row) => row.label && row.prompt),
   };
+}
+
+/** True when every submitted checklist id still belongs to this day. A rebuild replaces the ids. */
+export function checklistIdsCurrent(submittedIds: string[], currentIds: Iterable<string>): boolean {
+  if (submittedIds.length === 0) return false;
+  const current = new Set(currentIds);
+  return submittedIds.every((id) => current.has(id));
+}
+
+/** Planner cards whose id is already on a CRM job are not offered as a new job. */
+export function tasksWithoutJobs<T extends { id: string }>(tasks: T[], jobTaskIds: Iterable<string>): T[] {
+  const linked = new Set(jobTaskIds);
+  return tasks.filter((task) => task.id && !linked.has(task.id));
 }
 
 export type DayMessageInput = {
@@ -586,9 +623,9 @@ export function isDelivery(value: string): value is Delivery {
 export function employeeDayCard(input: DayMessageInput & { message: string }): Record<string, unknown> {
   const body: Record<string, unknown>[] = [
     { type: "TextBlock", text: `${input.employeeName} — ${input.dateLabel}`, weight: "Bolder", size: "Medium", wrap: true },
-    { type: "TextBlock", text: input.message.trim(), wrap: true },
+    { type: "TextBlock", text: stripMoney(input.message.trim()), wrap: true },
   ];
-  for (const stop of input.stops) {
+  for (const stop of input.stops.map(stripStopForEmployee)) {
     body.push({
       type: "TextBlock",
       text: `${stop.position}. ${stop.timeLabel} — ${stop.address}`,

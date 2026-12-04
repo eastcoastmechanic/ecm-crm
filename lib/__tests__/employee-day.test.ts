@@ -4,7 +4,9 @@ import {
   buildDayMessage,
   buildStop,
   channelsFor,
+  checklistIdsCurrent,
   checklistNote,
+  employeeDayCard,
   fitEmployeeText,
   lineItemNames,
   matchTemplate,
@@ -13,6 +15,7 @@ import {
   scopeFromLineItems,
   sendBlockers,
   stripMoney,
+  tasksWithoutJobs,
   teamsRoutes,
   type DayJob,
   type DayTemplate,
@@ -66,6 +69,18 @@ describe("scope and line names", () => {
     });
     expect(names).toEqual(["12k wall head", "Line set 25 ft"]);
     expect(names.join(" ")).not.toMatch(/\d{3,}/);
+  });
+
+  it("reads the items array documents actually store, and skips labor", () => {
+    const names = lineItemNames({
+      items: [
+        { description: "12k wall head", category: "Equipment", good: 2400, better: 2400, best: 2400 },
+        { description: "Labor (2 hr @ $125/hr)", category: "Labor", good: 125 },
+      ],
+      totals: { good: 2650, better: 2650, best: 2650 },
+    });
+    expect(names).toEqual(["12k wall head"]);
+    expect(names.join(" ")).not.toMatch(/\$/);
   });
 });
 
@@ -200,6 +215,48 @@ describe("buildDayMessage", () => {
     expect(sms).toContain(LINK);
     expect(sms).toContain("1 Example Street");
     expect(sms).not.toMatch(/\$/);
+  });
+});
+
+describe("procedure prices", () => {
+  it("strips a price typed into a procedure before the checklist or the Teams card", () => {
+    const template = {
+      ...(DEFAULT_TEMPLATES.find((t) => t.slug === "service-call") as DayTemplate),
+      steps: ["1. Replace the $450 capacitor."],
+      items: [{ kind: "text" as const, required: true, label: "Part $20", prompt: "Confirm the $450 part." }],
+    };
+    const stop = buildStop(job(), template, 1);
+    expect(stop.steps.join(" ")).not.toMatch(/\$/);
+    expect(stop.steps.join(" ")).toContain("capacitor");
+    expect(stop.items.map((row) => `${row.label} ${row.prompt}`).join(" ")).not.toMatch(/\$/);
+    const card = JSON.stringify(
+      employeeDayCard({
+        employeeName: "Alex",
+        dateLabel: "Thu, Dec 4",
+        stops: [{ ...stop, steps: ["1. Charge $450."] }],
+        checklistUrl: LINK,
+        message: "No price in the reviewed text. The card still had $450.",
+      })
+    );
+    expect(card).not.toMatch(/\$\s?\d/);
+  });
+});
+
+describe("checklist rebuild", () => {
+  it("refuses a save whose item ids are no longer on the day", () => {
+    expect(checklistIdsCurrent(["old-item"], ["new-item"])).toBe(false);
+    expect(checklistIdsCurrent(["new-item"], ["new-item"])).toBe(true);
+    expect(checklistIdsCurrent([], ["new-item"])).toBe(false);
+  });
+});
+
+describe("planner cards", () => {
+  it("hides a card that already belongs to a CRM job", () => {
+    const tasks = [
+      { id: "task-linked", title: "Install" },
+      { id: "task-open", title: "Callback" },
+    ];
+    expect(tasksWithoutJobs(tasks, ["task-linked"]).map((task) => task.id)).toEqual(["task-open"]);
   });
 });
 

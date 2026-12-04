@@ -7,7 +7,7 @@ import { canText } from "@/lib/sms-consent";
 import { sendQuoText } from "@/lib/quo";
 import { addSystemJobNote } from "@/lib/job-notes-system";
 import { ingestFieldBoardEvent } from "@/lib/field-board";
-import { channelsFor, sendBlockers, type BuiltStop } from "@/lib/employee-day";
+import { channelsFor, checklistIdsCurrent, sendBlockers, type BuiltStop } from "@/lib/employee-day";
 import { deliverEmployeeTeams, employeeTeamsPlan } from "@/lib/employee-day-teams";
 import {
   checklistLink,
@@ -185,6 +185,9 @@ export async function saveChecklistAnswers(input: {
   if (!packet) return { error: "This link isn't valid." };
   const items = await loadChecklistItems(packet.id);
   const allowed = new Map(items.map((item) => [item.id, item]));
+  if (!checklistIdsCurrent(input.answers.map((answer) => answer.id), allowed.keys())) {
+    return { error: "This checklist was rebuilt. Reload the link and enter the answers again." };
+  }
   const now = new Date().toISOString();
   for (const answer of input.answers) {
     const item = allowed.get(answer.id);

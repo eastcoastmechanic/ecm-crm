@@ -1,5 +1,6 @@
 import Image from "next/image";
 import { COMPANY_PHONE_DISPLAY } from "@/lib/brand";
+import { stripMoney, stripStopForEmployee } from "@/lib/employee-day";
 import { isToken } from "@/lib/employee-day-send";
 import { dateLabel, loadChecklistItems, loadPacketByToken } from "@/lib/employee-day-store";
 import { supabase } from "@/lib/supabase";
@@ -61,7 +62,7 @@ export default async function DayChecklistPage({ params }: { params: Promise<{ t
         </h1>
         <p className="mt-1 text-sm">Tick the work and answer the questions. Prices are not on this page.</p>
       </div>
-      {packet.stops.map((stop) => (
+      {packet.stops.map(stripStopForEmployee).map((stop) => (
         <section key={stop.position} className="flex flex-col gap-3">
           <h2 className="text-lg font-bold text-white">
             {stop.position}. {stop.timeLabel} — {stop.templateName}
@@ -87,7 +88,14 @@ export default async function DayChecklistPage({ params }: { params: Promise<{ t
               <li key={step}>{step.replace(/^\d+\.\s/, "")}</li>
             ))}
           </ol>
-          <ChecklistForm token={token} items={byStop.get(stop.position) ?? []} />
+          <ChecklistForm
+            token={token}
+            items={(byStop.get(stop.position) ?? []).map((row) => ({
+              ...row,
+              label: stripMoney(row.label),
+              prompt: stripMoney(row.prompt),
+            }))}
+          />
         </section>
       ))}
     </Shell>

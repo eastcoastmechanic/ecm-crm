@@ -3,7 +3,7 @@ import { supabase } from "@/lib/supabase";
 import { getStaffRole } from "@/lib/require-role";
 import { etDateKey, etDayRange, formatEtShortDateTime } from "@/lib/tz";
 import { listOpenPlannerTasksSafe } from "@/lib/planner-connector";
-import { stripMoney } from "@/lib/employee-day";
+import { stripMoney, tasksWithoutJobs } from "@/lib/employee-day";
 import {
   checklistLink,
   dateLabel,
@@ -53,14 +53,23 @@ export default async function EmployeeDayPage({
     supabase.from("properties").select("id, customer_id, address").order("address").limit(800),
   ]);
 
+  const dueTasks = planner.tasks.filter((task) => task.dueDateTime && etDateKey(new Date(task.dueDateTime)) === workDate);
+  const dueIds = dueTasks.map((task) => task.id).filter(Boolean);
+  const linkedJobs = dueIds.length
+    ? await supabase.from("jobs").select("planner_task_id").in("planner_task_id", dueIds)
+    : { data: [] as { planner_task_id: string | null }[], error: null };
+  const openTasks = linkedJobs.error
+    ? []
+    : tasksWithoutJobs(
+        dueTasks,
+        (linkedJobs.data ?? []).map((row) => row.planner_task_id).filter((id): id is string => Boolean(id))
+      );
   const gaps = [
-    ...planner.tasks
-      .filter((task) => task.dueDateTime && etDateKey(new Date(task.dueDateTime)) === workDate)
-      .map((task) => ({
-        id: `planner-${task.id}`,
-        title: task.title,
-        notes: stripMoney([task.title, task.notes].filter(Boolean).join("\n")).slice(0, 2000),
-      })),
+    ...openTasks.map((task) => ({
+      id: `planner-${task.id}`,
+      title: task.title,
+      notes: stripMoney([task.title, task.notes].filter(Boolean).join("\n")).slice(0, 2000),
+    })),
     ...((events.data ?? []) as { id: string; title: string | null; body: string | null }[]).map((event) => ({
       id: event.id,
       title: event.title || "Field board note",
