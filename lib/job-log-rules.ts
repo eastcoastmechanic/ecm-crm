@@ -6,6 +6,7 @@
 
 import { BUSINESS_TZ, etDateKey } from "@/lib/tz";
 import { jobShortId } from "@/lib/job-file-rules";
+import { techJobDescription } from "@/lib/tech-view";
 
 export type JobLogInput = {
   job: {
@@ -161,10 +162,12 @@ export function buildJobLogText(input: JobLogInput): string {
   if (input.invoices.length > 0) {
     lines.push(`Invoices:   ${input.invoices.map((i) => `${i.doc_number ?? "(no number)"} ${i.status ?? ""}`.trim()).join(", ")}`);
   }
-  if (job.notes?.trim()) {
+  // Techs can open this file, so it carries the description only, never copied calls and texts.
+  const description = techJobDescription(job.notes);
+  if (description) {
     lines.push("");
     lines.push("Job description:");
-    lines.push(`    ${job.notes.trim().replace(/\r?\n/g, "\r\n    ")}`);
+    lines.push(`    ${description.replace(/\r?\n/g, "\r\n    ")}`);
   }
   lines.push("");
   lines.push("WHAT HAPPENED (New York time)");

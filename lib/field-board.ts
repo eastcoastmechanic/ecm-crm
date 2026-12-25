@@ -5,6 +5,7 @@ import { CRM_HUB_URL, FIELD_BOARD_URL } from "@/lib/field-board-links";
 import { applyJobStatus } from "@/lib/job-lifecycle";
 import { listOpenPlannerTasks } from "@/lib/planner-connector";
 import { postToTeams } from "@/lib/teams";
+import { STAFF_NOTE_SOURCE } from "@/lib/tech-view";
 
 export { CRM_HUB_URL, FIELD_BOARD_URL };
 
@@ -54,13 +55,17 @@ function relatedAddress(value: RelatedAddress) {
   return Array.isArray(value) ? value[0]?.address ?? null : value.address;
 }
 
-export async function getFieldBoardSheet() {
+/** `staffNotesOnly` leaves out what bots post (whole calls and texts). Set it for a tech. */
+export async function getFieldBoardSheet({ staffNotesOnly = false }: { staffNotesOnly?: boolean } = {}) {
   // Tasks live in Planner now (the old `tasks` table is dead). If Planner is
   // unreachable the sheet still renders with no tasks.
   const plannerTasks = listOpenPlannerTasks().catch((err) => {
     console.error("[field-board] Planner tasks unavailable:", err);
     return [];
   });
+
+  const allEvents = supabase.from("field_board_events").select("*");
+  const visibleEvents = staffNotesOnly ? allEvents.eq("source", STAFF_NOTE_SOURCE) : allEvents;
 
   const [{ data: jobs }, tasks, { data: events }] = await Promise.all([
     supabase
@@ -70,7 +75,7 @@ export async function getFieldBoardSheet() {
       .order("scheduled_at", { ascending: false })
       .limit(50),
     plannerTasks,
-    supabase.from("field_board_events").select("*").order("created_at", { ascending: false }).limit(30),
+    visibleEvents.order("created_at", { ascending: false }).limit(30),
   ]);
 
   return {
@@ -182,10 +187,12 @@ async function resolveJob(input: FieldBoardEventBody, source: string): Promise<R
   return null;
 }
 
-// Mirrors a saved field note to the Job Notes channel in Teams so the office and
-// the other techs see it without opening the app. Never throws; a Teams problem
-// must not fail or retry the note that is already saved.
+// Mirrors a saved field note to Teams. Notes staff typed go to Job Notes, where techs can
+// read them. What bots post repeats whole calls and texts, so it goes to the owner-only
+// brief channel. Never throws; a Teams problem must not fail or retry the note that is
+// already saved.
 async function mirrorNoteToTeams(note: {
+  source: string;
   jobId: string | null;
   title: string;
   body: string;
@@ -204,7 +211,7 @@ async function mirrorNoteToTeams(note: {
       where = [customer?.name, property?.address].filter(Boolean).join(" · ");
     }
     const detail = note.body && note.body !== note.title ? note.body : "";
-    await postToTeams("job_notes", {
+    await postToTeams(note.source === STAFF_NOTE_SOURCE ? "job_notes" : "brief", {
       title: where ? `${where}: ${note.title}` : note.title,
       text: [note.boardStatus ? `Status: ${note.boardStatus}` : null, detail || null].filter(Boolean).join("\n\n"),
       url: `${CRM_HUB_URL}/field-board`,
@@ -310,7 +317,7 @@ export async function ingestFieldBoardEvent(input: FieldBoardEventBody) {
         // The note is already on the job. Keep the event (and its ref) so a retry
         // is seen as a duplicate instead of appending the note a second time.
         statusError = err instanceof Error ? err.message : "Status change failed";
-        await mirrorNoteToTeams({ jobId: job.id, title: title || body.slice(0, 120), body, boardStatus: input.board_status?.trim() || null });
+        await mirrorNoteToTeams({ source, jobId: job.id, title: title || body.slice(0, 120), body, boardStatus: input.board_status?.trim() || null });
         return { ...result(event, { status_applied: false }), status_error: statusError };
       }
       // Nothing was written: release the ref so the caller's retry can run it all again.
@@ -324,6 +331,7 @@ export async function ingestFieldBoardEvent(input: FieldBoardEventBody) {
   }
 
   await mirrorNoteToTeams({
+    source,
     jobId: job?.id ?? null,
     title: title || body.slice(0, 120),
     body,

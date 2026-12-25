@@ -14,6 +14,7 @@ import FieldNoteForm from "./FieldNoteForm";
 import TruckJobCard, { OnSite, type TruckJob } from "./TruckJobCard";
 import OfflineSync from "./OfflineSync";
 import FinishInvoicePanel from "../jobs/FinishInvoicePanel";
+import { techJobDescription } from "@/lib/tech-view";
 import { getInvoicePrompt } from "@/lib/finish-invoice";
 import type { InvoicePrompt } from "@/lib/job-invoice-rules";
 
@@ -76,7 +77,7 @@ async function getMyStaffId(): Promise<string | null> {
   }
 }
 
-async function getTruckJobs(myStaffId: string | null): Promise<TruckJob[]> {
+async function getTruckJobs(myStaffId: string | null, isTech: boolean): Promise<TruckJob[]> {
   const now = Date.now();
   const from = new Date(now - 36 * 3600000).toISOString();
   const to = new Date(now + 8 * 24 * 3600000).toISOString();
@@ -136,7 +137,10 @@ async function getTruckJobs(myStaffId: string | null): Promise<TruckJob[]> {
       id: row.id as string,
       status: row.status as string,
       scheduled_at: (row.scheduled_at as string | null) ?? null,
-      notes: (row.notes as string | null) ?? null,
+      // A tech gets the job description only. Calls, texts and office remarks stay with the office.
+      notes: isTech
+        ? (techJobDescription(row.notes as string | null) ?? "No description yet. Ask Josh.")
+        : ((row.notes as string | null) ?? null),
       job_type: (row.job_type as string | null) ?? null,
       on_way_at: (row.on_way_at as string | null) ?? null,
       customer: customer?.name ?? null,
@@ -150,7 +154,7 @@ async function getTruckJobs(myStaffId: string | null): Promise<TruckJob[]> {
       reportId: ((row.diagnostics as { id: string }[] | null) ?? [])[0]?.id ?? null,
       installReportId: ((row.install_reports as { id: string }[] | null) ?? [])[0]?.id ?? null,
       accessNotes: property?.access_notes ?? null,
-      customerNotes: customer?.notes ?? null,
+      customerNotes: isTech ? null : (customer?.notes ?? null),
       equipment: row.property_id ? (equipmentByProperty.get(row.property_id as string) ?? []) : [],
       // Only for jobs still open, so a finished job never reports itself as the last visit.
       lastVisit:
@@ -167,7 +171,7 @@ export default async function FieldBoardPage() {
   const isOwner = staffRole === "owner";
   const myStaffId = getMyStaffId();
   const [sheetResult, rawJobs, myId] = await Promise.all([
-    getFieldBoardSheet()
+    getFieldBoardSheet({ staffNotesOnly: isTech })
       .then((sheet) => ({ events: sheet.events ?? [], error: null as string | null }))
       .catch((err: unknown) => ({
         events: [] as {
@@ -180,7 +184,7 @@ export default async function FieldBoardPage() {
         }[],
         error: err instanceof Error ? err.message : "Field sheet failed",
       })),
-    myStaffId.then((id) => getTruckJobs(id)),
+    myStaffId.then((id) => getTruckJobs(id, isTech)),
     myStaffId,
   ]);
   // Time clock: my day shift, and which of my jobs have a running or paused timer.

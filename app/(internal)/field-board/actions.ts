@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { ingestFieldBoardEvent } from "@/lib/field-board";
+import { STAFF_NOTE_SOURCE } from "@/lib/tech-view";
 import { requireOffice, requireRole } from "@/lib/require-role";
 import { getMyStaffId, requireJobAccess } from "@/lib/job-access";
 import { startJobEntry } from "@/lib/time-clock";
@@ -21,7 +22,7 @@ export async function logFieldNote(formData: FormData) {
   const isTech = role === "tech";
 
   const result = await ingestFieldBoardEvent({
-    source: "crm-field",
+    source: STAFF_NOTE_SOURCE,
     title: title || body.slice(0, 120),
     body: body || title,
     job_id: jobId || undefined,
@@ -45,7 +46,7 @@ export async function setFieldJobStatus(formData: FormData): Promise<void> {
   if (!jobId || !crmStatus) return;
 
   const result = await ingestFieldBoardEvent({
-    source: "crm-field",
+    source: STAFF_NOTE_SOURCE,
     title: `Status → ${crmStatus.replaceAll("_", " ")}`,
     job_id: jobId,
     crm_status: crmStatus,

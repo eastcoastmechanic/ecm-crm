@@ -8,6 +8,7 @@
 
 import type { ContractLineItems } from "@/lib/contract-terms";
 import type { TierTotals } from "@/lib/estimate-tier";
+import { FIELD_BOARD_LINE } from "@/lib/tech-view";
 import { addDaysToDateKey, etDateAtHour, formatEtDateTime } from "@/lib/tz";
 
 type Raw = Record<string, unknown>;
@@ -113,8 +114,6 @@ export function portalPmReport(raw: unknown): PortalPmReport {
     summary: summary ? { pass: num(summary.pass) ?? 0, fail: num(summary.fail) ?? 0, na: num(summary.na) ?? 0 } : null,
   };
 }
-
-const FIELD_BOARD_LINE = "[Field Board ";
 
 /**
  * The note a customer sees on one of their jobs. jobs.notes starts as the
