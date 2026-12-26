@@ -50,6 +50,20 @@ describe("invoice email", () => {
     expect(invoiceEmailText(paid)).not.toContain("Amount due");
   });
 
+  it("a receipt names the method, date and reference and has no pay button", () => {
+    const receipt = { methodLabel: "Rho", paidOn: "December 4, 2026", reference: "R-100" };
+    expect(invoiceEmailSubject({ ...paid, receipt })).toBe("Receipt: Invoice INV-1 paid — East Coast Mechanical");
+    const text = invoiceEmailText({ ...paid, receipt });
+    expect(text).toContain("Paid by Rho on December 4, 2026.");
+    expect(text).toContain("Reference: R-100");
+    expect(text).toContain("Amount: $250.00");
+    expect(text).not.toContain("Pay by card");
+    const html = invoiceEmailHtml({ ...paid, receipt });
+    expect(html).toContain("PAID IN FULL");
+    expect(html).toContain("Rho");
+    expect(html).not.toContain("Pay invoice");
+  });
+
   it("flags past due", () => {
     expect(invoiceEmailHtml({ ...owing, todayKey: "2026-12-11" })).toContain("PAST DUE");
     expect(invoiceEmailHtml(owing)).not.toContain("PAST DUE");

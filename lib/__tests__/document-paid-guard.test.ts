@@ -59,6 +59,12 @@ vi.mock("@/lib/document-paid", () => ({
     return Promise.resolve({ updated: true });
   },
 }));
+vi.mock("@/lib/record-payment", () => ({
+  recordPayment: (...a: unknown[]) => {
+    h.markPaid(...a);
+    return Promise.resolve({ ok: true, updated: true, receipt: "sent" });
+  },
+}));
 
 vi.mock("@/lib/supabase", () => ({
   supabase: {
@@ -150,7 +156,7 @@ describe("updateDocument never un-pays a document", () => {
     const [u] = updates();
     expect(u.values?.status).toBeUndefined();
     expect(u.filters).not.toContainEqual(NOT_PAID);
-    expect(h.markPaid).toHaveBeenCalledWith("d1", { source: "manual" });
+    expect(h.markPaid).toHaveBeenCalledWith({ documentId: "d1", method: "manual" });
   });
 });
 

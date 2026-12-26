@@ -14,7 +14,10 @@ import EditCustomerForm from "../../customers/[id]/EditCustomerForm";
 import DocumentDeleteButton from "../DocumentDeleteButton";
 import { headingClass, subTextClass, buttonSecondaryClass } from "../../ui";
 import { selectedTier, TIER_LABEL } from "@/lib/estimate-tier";
-import { formatEtDate, formatEtShortDateTime } from "@/lib/tz";
+import { etDateKey, formatEtDate, formatEtShortDateTime } from "@/lib/tz";
+import RecordPaymentForm from "./RecordPaymentForm";
+import PauseRemindersForm from "./PauseRemindersForm";
+import { paymentMethodLabel, isPaymentSource } from "@/lib/payment-source";
 
 type LineItem = {
   category: string;
@@ -240,6 +243,29 @@ export default async function DocumentPage({
       </div>
       {doc.status === "sent" && doc.sent_at && (
         <p className={subTextClass}>Sent {formatEtShortDateTime(doc.sent_at)}</p>
+      )}
+      {doc.type === "invoice" && doc.status === "paid" && (
+        <p className={subTextClass}>
+          Paid{doc.paid_at ? ` ${formatEtDate(doc.paid_at)}` : ""}
+          {isPaymentSource(doc.payment_source ?? "") ? ` by ${paymentMethodLabel(doc.payment_source)}` : ""}
+          {doc.payment_reference ? ` · ${doc.payment_reference}` : ""}
+        </p>
+      )}
+      {doc.type === "invoice" && (
+        <RecordPaymentForm
+          id={doc.id}
+          total={doc.total}
+          todayKey={etDateKey()}
+          paid={doc.status === "paid"}
+          receiptSent={!!doc.receipt_sent_at}
+        />
+      )}
+      {doc.type === "invoice" && (
+        <PauseRemindersForm
+          id={doc.id}
+          paused={doc.reminders_paused === true || !!doc.reminders_paused_at}
+          paid={doc.status === "paid"}
+        />
       )}
 
       {lineData.mass_save_eligible && (

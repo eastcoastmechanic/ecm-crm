@@ -20,6 +20,7 @@ import {
   estimateFollowUpEmailBlocked,
   isTieredEstimate,
 } from "@/lib/estimate-follow-up";
+import { invoiceReminderSkipReason, type InvoiceReminderCandidate } from "@/lib/invoice-reminders";
 
 function todayISODate() {
   return new Date().toISOString().slice(0, 10);
@@ -35,14 +36,39 @@ function formatPrice(value: number) {
 
 type CustomerContact = { name: string | null; email: string | null; no_followups?: boolean | null } | null;
 
-async function sendOverdueInvoiceReminders() {
-  const { data: invoices, error } = await supabase
-    .from("documents")
-    .select("id, doc_number, total, due_date, last_reminder_sent_at, job_id, customers(name, email)")
+function overdueInvoiceQuery(columns: "full" | "basic") {
+  const dueBefore = todayISODate();
+  const remindedBefore = daysAgoISO(7);
+  // The select has to be a literal. A string variable makes the client type the row as an error.
+  const query =
+    columns === "full"
+      ? supabase
+          .from("documents")
+          .select(
+            "id, doc_number, total, due_date, last_reminder_sent_at, job_id, status, paid_at, reminders_paused, reminders_paused_at, customers(name, email, email_opt_out_at)"
+          )
+      : supabase
+          .from("documents")
+          .select(
+            "id, doc_number, total, due_date, last_reminder_sent_at, job_id, status, paid_at, customers(name, email, email_opt_out_at)"
+          );
+  return query
     .eq("type", "invoice")
     .eq("status", "sent")
-    .lt("due_date", todayISODate())
-    .or(`last_reminder_sent_at.is.null,last_reminder_sent_at.lte.${daysAgoISO(7)}`);
+    .is("paid_at", null)
+    .lt("due_date", dueBefore)
+    .or(`last_reminder_sent_at.is.null,last_reminder_sent_at.lte.${remindedBefore}`);
+}
+
+async function loadOverdueInvoices() {
+  const full = await overdueInvoiceQuery("full");
+  // 0090 not applied yet: still skip paid (the query) and opted-out customers.
+  if (full.error && /reminders_paused/.test(full.error.message)) return overdueInvoiceQuery("basic");
+  return full;
+}
+
+async function sendOverdueInvoiceReminders() {
+  const { data: invoices, error } = await loadOverdueInvoices();
 
   if (error) return { sent: 0, errors: [error.message] };
 
@@ -50,12 +76,16 @@ async function sendOverdueInvoiceReminders() {
   let sent = 0;
 
   for (const invoice of invoices ?? []) {
-    // Every row here is overdue by the query above -- flag the job's Planner
-    // card regardless of whether an email goes out, since a missing customer
-    // email shouldn't also hide it from the internal board.
+    const skip = invoiceReminderSkipReason(invoice as InvoiceReminderCandidate);
+    // Paid (or paid_at set while the status was left at sent): not past due.
+    if (skip === "paid") continue;
+
+    // Every still-owing row flags the job's Planner card, even when no email
+    // goes out. A missing address, a pause, or an unsubscribe shouldn't hide it.
     if (invoice.job_id) {
       await movePlannerTaskForJob(invoice.job_id, "needs_attention");
     }
+    if (skip) continue;
 
     const customer = invoice.customers as unknown as CustomerContact;
     const email = customer?.email;

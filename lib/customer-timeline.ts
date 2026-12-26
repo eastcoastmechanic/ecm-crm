@@ -185,6 +185,8 @@ const PAYMENT_SOURCE_LABEL: Record<string, string> = {
   square: "Square",
   manual: "marked paid",
   cash_check: "cash/check",
+  check: "check",
+  rho: "Rho",
 };
 
 function humanize(value: string | null | undefined): string {
