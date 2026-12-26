@@ -91,6 +91,16 @@ describe("buildJobLogText", () => {
     expect(text).toContain("Fri, Nov 13, 2026, 9:05 AM  Arrived on site");
   });
 
+  it("leaves copied calls and texts out of the description, since techs can open the file", () => {
+    const base = input();
+    const text = buildJobLogText({
+      ...base,
+      job: { ...base.job, notes: "No heat upstairs\n[Field Board 2026-11-13T15:00:00.000Z] Incoming call\nCustomer talked about a private matter" },
+    });
+    expect(text).toContain("No heat upstairs");
+    expect(text).not.toContain("private matter");
+    expect(text).not.toContain("Incoming call");
+  });
   it("skips voided timers and indents multi-line notes", () => {
     expect(text).not.toContain("5:00 AM");
     expect(text).toContain("Replaced igniter\r\n    Tested two cycles");

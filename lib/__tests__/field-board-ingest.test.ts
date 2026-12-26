@@ -25,7 +25,8 @@ vi.mock("@/lib/job-lifecycle", () => ({
 vi.mock("@/lib/planner-connector", () => ({ listOpenPlannerTasks: vi.fn(() => Promise.resolve([])) }));
 vi.mock("@/lib/teams", () => ({ postToTeams: vi.fn(() => Promise.resolve()) }));
 
-import { ingestFieldBoardEvent } from "../field-board";
+import { getFieldBoardSheet, ingestFieldBoardEvent } from "../field-board";
+import { postToTeams } from "@/lib/teams";
 import { has, payload } from "./fake-supabase";
 
 const JOB = { id: "job-1", notes: null, status: "scheduled" };
@@ -111,5 +112,32 @@ describe("ingestFieldBoardEvent status changes", () => {
     const result = await ingestFieldBoardEvent({ source: "quo", title: "Waiting on part", job_id: "job-1" });
     expect(result).not.toHaveProperty("status_skipped");
     expect(h.applyJobStatus).not.toHaveBeenCalled();
+  });
+});
+
+describe("who can read a field note", () => {
+  beforeEach(() => vi.mocked(postToTeams).mockClear());
+
+  it("posts a note staff typed to Job Notes", async () => {
+    world({ jobIds: ["job-1"] });
+    await ingestFieldBoardEvent({ source: "crm-field", title: "Waiting on part", job_id: "job-1" });
+    expect(vi.mocked(postToTeams).mock.calls.map(([channel]) => channel)).toEqual(["job_notes"]);
+  });
+
+  it("posts a bot's call write-up to the owner-only channel, never Job Notes", async () => {
+    world({ jobIds: ["job-1"] });
+    await ingestFieldBoardEvent({ source: "ecm-shop-ops", title: "Incoming call", body: "Whole conversation", job_id: "job-1" });
+    await ingestFieldBoardEvent({ source: "ecm-shop-ops", title: "Incoming text", body: "Whole conversation" });
+    expect(vi.mocked(postToTeams).mock.calls.map(([channel]) => channel)).toEqual(["brief", "brief"]);
+  });
+
+  it("gives a tech only the notes staff typed", async () => {
+    h.handler = () => ({ data: [] });
+    const reads = () => h.calls.filter((c) => c.table === "field_board_events");
+    await getFieldBoardSheet({ staffNotesOnly: true });
+    expect(has(reads()[0], "eq", "source", "crm-field")).toBe(true);
+    h.calls = [];
+    await getFieldBoardSheet();
+    expect(has(reads()[0], "eq", "source")).toBe(false);
   });
 });
